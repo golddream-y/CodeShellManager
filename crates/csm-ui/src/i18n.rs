@@ -330,9 +330,10 @@ pub fn system_locale() -> Option<&'static str> {
 }
 
 /// The language a fresh app should draw in, from the system locale (English everywhere but a
-/// Chinese system). The UI does not call this itself: a process-wide language would also change
-/// what the UI tests draw, and they assert English on whatever machine runs them. The host calls
-/// this once at start, then the stored `Language` setting wins (`docs/i18n.md`).
+/// Chinese system). The host calls this once at start (`apps/codeshell`, on the same chain as
+/// `app::setup`, before the settings load), then the stored `Language` setting wins. The UI does
+/// not call it itself: a process-wide language would also change what the UI tests draw, and they
+/// assert English on whatever machine runs them (`docs/i18n.md`).
 pub fn startup_language() -> Language {
     Language::resolve(None, system_locale())
 }

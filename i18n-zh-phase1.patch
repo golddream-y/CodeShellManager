@@ -1,3 +1,30 @@
+diff --git a/apps/codeshell/src/main.rs b/apps/codeshell/src/main.rs
+index 832a876..44a4702 100644
+--- a/apps/codeshell/src/main.rs
++++ b/apps/codeshell/src/main.rs
+@@ -724,6 +724,10 @@ fn run_remote_window(args: &Args, host_id: String, fonts: FontSet) {
+         options,
+         Box::new(move |cc| {
+             app_created.store(true, Ordering::Relaxed);
++            // The same start-up language as the main window: this window's chain loads the settings
++            // and draws its first frame too, so it must not rely on the other window having run
++            // (`docs/i18n.md`).
++            csm_ui::i18n::set_language(csm_ui::i18n::startup_language());
+             csm_ui::app::setup(&cc.egui_ctx, theme_kind);
+             // The link's worker wakes this window when the office sends anything (snapshots,
+             // replies, terminal output, the link's state): eframe draws no frame on its own.
+@@ -1056,6 +1060,11 @@ fn main() {
+         options,
+         Box::new(move |cc| {
+             app_created.store(true, Ordering::Relaxed);
++            // The window starts in the system locale's language (English unless the locale is
++            // Chinese). Set on the UI's existing start-up chain, before `CsmApp::new` loads the
++            // settings and draws the first frame, so the first frame is already right; the stored
++            // `Language` setting takes over once the settings arrive (`docs/i18n.md`).
++            csm_ui::i18n::set_language(csm_ui::i18n::startup_language());
+             csm_ui::app::setup(&cc.egui_ctx, theme_kind);
+             let ctx = cc.egui_ctx.clone();
+             let _ = window.set(ctx.clone());
 diff --git a/crates/csm-core/src/models/app_state.rs b/crates/csm-core/src/models/app_state.rs
 index 7d0bdda..69af866 100644
 --- a/crates/csm-core/src/models/app_state.rs
@@ -301,10 +328,10 @@ index f3a52e7..775a755 100644
          id: s.id.clone(),
 diff --git a/crates/csm-ui/src/i18n.rs b/crates/csm-ui/src/i18n.rs
 new file mode 100644
-index 0000000..46e0722
+index 0000000..1e0d066
 --- /dev/null
 +++ b/crates/csm-ui/src/i18n.rs
-@@ -0,0 +1,422 @@
+@@ -0,0 +1,423 @@
 +//! The UI's text: one table per language, a lookup, and the language the app is drawing in.
 +//!
 +//! Phase 1 covers the shell only (status words, the sidebar and its groups, the New session
@@ -637,9 +664,10 @@ index 0000000..46e0722
 +}
 +
 +/// The language a fresh app should draw in, from the system locale (English everywhere but a
-+/// Chinese system). The UI does not call this itself: a process-wide language would also change
-+/// what the UI tests draw, and they assert English on whatever machine runs them. The host calls
-+/// this once at start, then the stored `Language` setting wins (`docs/i18n.md`).
++/// Chinese system). The host calls this once at start (`apps/codeshell`, on the same chain as
++/// `app::setup`, before the settings load), then the stored `Language` setting wins. The UI does
++/// not call it itself: a process-wide language would also change what the UI tests draw, and they
++/// assert English on whatever machine runs them (`docs/i18n.md`).
 +pub fn startup_language() -> Language {
 +    Language::resolve(None, system_locale())
 +}
@@ -1509,10 +1537,10 @@ index f06c547..f9ef1ed 100644
      Some(match text.find("#[cfg(test)]") {
 diff --git a/docs/i18n.md b/docs/i18n.md
 new file mode 100644
-index 0000000..b8bc967
+index 0000000..192ede8
 --- /dev/null
 +++ b/docs/i18n.md
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,141 @@
 +# Chinese in the UI, phase 1
 +
 +The first, deliberately small step of Simplified Chinese support: the shell of the app, a
@@ -1537,13 +1565,12 @@ index 0000000..b8bc967
 +- English is the default: a file with no `Language`, or `null`, draws English until something says
 +  otherwise.
 +- `null` means "follow the system locale": English unless the locale names Chinese (`zh`,
-+  `zh_CN.UTF-8`, `zh-Hans`...), in which case the app should start in Simplified Chinese.
++  `zh_CN.UTF-8`, `zh-Hans`...), in which case the app starts in Simplified Chinese.
 +  `csm_core::models::Language::resolve` is the one function that decides this, and
 +  `csm_ui::i18n::startup_language()` reads the locale (`LC_ALL`, `LC_MESSAGES`, `LANG`) and applies
-+  it. **Known gap:** the last step is the host's one-line call at start, and `apps/*` is outside
-+  this phase's file scope. Without it a Chinese system still starts in English until the person
-+  picks 简体中文 (or clicks System default, which applies the locale at once and stores `null` for
-+  the next start).
++  it. `apps/codeshell/src/main.rs` calls it on its existing start-up chain, before the settings
++  load and the first frame, in both windows (the main window and the remote window), so a Chinese
++  system's first frame is already Chinese.
 +- `"en"` / `"zh-CN"`: the person's explicit choice, which always wins over the locale (including
 +  English on a Chinese system). Picked in Settings › Appearance › Language; saved through
 +  `settings_set`, so it is a normal setting that CLI/MCP callers also see. External MCP callers may
@@ -1608,6 +1635,9 @@ index 0000000..b8bc967
 +
 +## Covered in phase 1
 +
++- **Start-up language**: a Chinese system (locale `zh*`) draws its first frame in Simplified
++  Chinese through the host's start-up call in `apps/codeshell`; every other locale starts English,
++  and an explicit setting always wins on the next start.
 +- **Status words** everywhere they are drawn: sidebar row and second line, pane header, palette,
 +  inspector, inbox, the running detail line ("运行于 ...").
 +- **Sidebar and groups**: section header, Needs-you inbox (title, Next, empty line, Unseen),
@@ -1641,10 +1671,7 @@ index 0000000..b8bc967
 +- Terminal content is never translated (it is the program's output).
 +- Windows locale detection: only `LC_ALL`/`LC_MESSAGES`/`LANG` are read, and Windows does not set
 +  them, so a Chinese Windows needs the person's choice (or `LANG`) until the host passes the OS UI
-+  language.
-+- The host hook that calls `i18n::startup_language()` at start (`apps/codeshell`), and with it the
-+  "a Chinese system starts in Chinese" default. The resolution logic and its tests are in place;
-+  only the call is missing, because `apps/*` is outside this phase's file scope.
++  language down to `i18n`.
 +- Accessibility names that tests or assistive tools match stay English (`widget_info`).
 +
 +## Verifying
