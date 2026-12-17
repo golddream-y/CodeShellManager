@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::{tf, tr};
 use crate::theme::ThemeKind;
 
 pub type SessionId = String;
@@ -55,14 +56,14 @@ impl Status {
 
     pub fn label(self) -> &'static str {
         match self {
-            Status::Starting => "Starting",
-            Status::Working => "Working",
-            Status::Approval => "Needs you: approval",
-            Status::Question => "Needs you: question",
-            Status::Done => "Done, unseen",
-            Status::Idle => "Idle",
-            Status::Asleep => "Asleep",
-            Status::Error => "Error",
+            Status::Starting => tr("status.starting"),
+            Status::Working => tr("status.working"),
+            Status::Approval => tr("status.approval"),
+            Status::Question => tr("status.question"),
+            Status::Done => tr("status.done_unseen"),
+            Status::Idle => tr("status.idle"),
+            Status::Asleep => tr("status.asleep"),
+            Status::Error => tr("status.error"),
         }
     }
 
@@ -345,15 +346,15 @@ impl SessionView {
         }
         if self.is_waiting_to_start() {
             return match self.starts_in_s(now_epoch_ms()) {
-                Some(n) => format!("Starting in {n} s"),
-                None => "Starting".to_string(),
+                Some(n) => tf("status.starting_in", &[&n.to_string()]),
+                None => tr("status.starting").to_string(),
             };
         }
         match (self.status, self.progress) {
-            (Status::Working, Some(p)) => format!("Working · {p}%"),
+            (Status::Working, Some(p)) => tf("status.working_progress", &[&p.to_string()]),
             (Status::Idle, _) if self.exited => match self.exit_code {
-                Some(c) => format!("Exited · code {c}"),
-                None => "Exited".to_string(),
+                Some(c) => tf("status.exited_code", &[&c.to_string()]),
+                None => tr("status.exited").to_string(),
             },
             (s, _) => s.label().to_string(),
         }

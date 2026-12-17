@@ -1,0 +1,1657 @@
+diff --git a/crates/csm-core/src/models/app_state.rs b/crates/csm-core/src/models/app_state.rs
+index 7d0bdda..69af866 100644
+--- a/crates/csm-core/src/models/app_state.rs
++++ b/crates/csm-core/src/models/app_state.rs
+@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
+ use serde::{Deserialize, Serialize};
+ 
+ use super::group::SessionGroup;
++use super::language::Language;
+ use super::open_with::OpenWithEntry;
+ use super::recently_closed::RecentlyClosedEntry;
+ use super::serde_util::{null_default as nd, numeric_enum, ser_f64};
+@@ -278,6 +279,12 @@ pub struct AppSettings {
+     /// The theme drawn in light mode: `latte` or a light add-on theme; falls back to Latte.
+     #[serde(skip_serializing_if = "is_latte")]
+     pub theme_light: String,
++    /// `Language`: the UI's language, `en` or `zh-CN`; `null` (or absent) follows the system
++    /// locale, which is English except on a Chinese system (`Language::resolve`). Read leniently,
++    /// so `zh_CN`, `zh-Hans` and `en-US` are folded into their languages here rather than
++    /// failing the file. Always written (as `null` when unset), so `settings_set` can name it.
++    #[serde(default, deserialize_with = "crate::models::language::deserialize_lenient")]
++    pub language: Option<Language>,
+     /// Ask GitHub once a day whether a newer CodeShellManager is out and show it in the title bar
+     /// (`update_check`; nothing is downloaded). On by default, as in 0.x; written only when turned
+     /// off. Never checked on its own under `--clean` or an isolated run.
+@@ -442,6 +449,7 @@ impl Default for AppSettings {
+             theme: default_theme(),
+             theme_dark: "mocha".to_owned(),
+             theme_light: "latte".to_owned(),
++            language: None,
+             max_search_results: default_max_search(),
+             show_terminal_status_dot: t(),
+             import_windows_terminal_profiles: false,
+@@ -667,6 +675,20 @@ mod tests {
+         assert!(serde_json::from_str::<AppState>(r#"{"McpGrants":null}"#).unwrap().mcp_grants.is_empty());
+     }
+ 
++    #[test]
++    fn the_language_is_written_and_read_loosely() {
++        let d = AppSettings::default();
++        assert_eq!(d.language, None, "unset follows the system locale");
++        let json = serde_json::to_string(&d).unwrap();
++        assert!(json.contains("\"Language\":null"), "settings_set can name it even while unset: {json}");
++        let zh: AppSettings = serde_json::from_str(r#"{"Language":"zh-CN"}"#).unwrap();
++        assert_eq!(zh.language, Some(Language::ZhCn));
++        assert!(serde_json::to_string(&zh).unwrap().contains("\"Language\":\"zh-CN\""));
++        assert_eq!(serde_json::from_str::<AppSettings>(r#"{"Language":"zh_CN.UTF-8"}"#).unwrap().language, Some(Language::ZhCn));
++        assert_eq!(serde_json::from_str::<AppSettings>(r#"{"Language":"fr"}"#).unwrap().language, None);
++        assert_eq!(serde_json::from_str::<AppSettings>(r#"{"Language":3}"#).unwrap().language, None);
++    }
++
+     #[test]
+     fn osc52_copy_is_on_by_default_and_written_only_when_off() {
+         let s = AppSettings::default();
+diff --git a/crates/csm-core/src/models/language.rs b/crates/csm-core/src/models/language.rs
+new file mode 100644
+index 0000000..d248f45
+--- /dev/null
++++ b/crates/csm-core/src/models/language.rs
+@@ -0,0 +1,120 @@
++//! The UI language (`Language` in `state.json`).
++//!
++//! `None` means "follow the system locale": English everywhere except a Chinese system, which
++//! starts in Simplified Chinese (`Language::resolve`). The app stores one of the [`Language`]
++//! codes once the person picks one in Settings, so an explicit choice always wins over the
++//! locale, including an explicit English on a Chinese system.
++//!
++//! The field is read leniently ([`deserialize_lenient`]): an unknown or loosely written value
++//! (`zh_CN`, `zh-Hans`, `en-US`, a number) never makes the whole settings object unreadable; it
++//! is read as the locales it names, or as "follow the system" when it names none. That is also
++//! this setting's migration: older and hand-written spellings are folded here, not by a later
++//! pass over the loaded state.
++
++use serde::{Deserialize, Deserializer, Serialize};
++
++/// A language the UI is written in.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
++pub enum Language {
++    /// English. The default, and the fallback for every missing translation.
++    #[default]
++    #[serde(rename = "en")]
++    En,
++    /// Simplified Chinese (`zh-CN`).
++    #[serde(rename = "zh-CN")]
++    ZhCn,
++}
++
++impl Language {
++    /// Every language the picker offers, in menu order.
++    pub const ALL: [Language; 2] = [Language::En, Language::ZhCn];
++
++    /// The code the setting stores and `settings_set` takes.
++    pub fn code(self) -> &'static str {
++        match self {
++            Language::En => "en",
++            Language::ZhCn => "zh-CN",
++        }
++    }
++
++    /// The language's name in itself, for the settings picker.
++    pub fn name(self) -> &'static str {
++        match self {
++            Language::En => "English",
++            Language::ZhCn => "简体中文",
++        }
++    }
++
++    /// A stored or reported code as a language. Case, `_` for `-`, and a region or encoding
++    /// suffix (`zh_CN.UTF-8`, `en-US`, `zh-Hans`) are all accepted; the primary subtag decides.
++    /// `None` for anything that names neither language.
++    pub fn from_code(code: &str) -> Option<Language> {
++        let normal = code.trim().replace('_', "-").to_ascii_lowercase();
++        let primary = normal.split(['-', '.']).next().unwrap_or("");
++        match primary {
++            "en" => Some(Language::En),
++            "zh" => Some(Language::ZhCn),
++            _ => None,
++        }
++    }
++
++    /// What the UI should use: the person's choice when there is one, else the system locale's
++    /// language, else English.
++    pub fn resolve(choice: Option<Language>, locale: Option<&str>) -> Language {
++        choice.or_else(|| locale.and_then(Language::from_code)).unwrap_or(Language::En)
++    }
++}
++
++/// Reads a `Language` tolerantly: `null`, a value naming no language, or a non-string all read
++/// as "follow the system locale" (`None`) instead of failing the whole settings object.
++pub fn deserialize_lenient<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Language>, D::Error> {
++    let v = serde_json::Value::deserialize(d)?;
++    Ok(v.as_str().and_then(Language::from_code))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn codes_round_trip() {
++        for l in Language::ALL {
++            assert_eq!(Language::from_code(l.code()), Some(l), "{l:?}");
++        }
++        assert_eq!(Language::from_code("zh_CN.UTF-8"), Some(Language::ZhCn));
++        assert_eq!(Language::from_code("zh-Hans"), Some(Language::ZhCn));
++        assert_eq!(Language::from_code("zh-Hant"), Some(Language::ZhCn), "any Chinese locale starts Chinese");
++        assert_eq!(Language::from_code("en-US"), Some(Language::En));
++        assert_eq!(Language::from_code(" EN "), Some(Language::En));
++        for bad in ["", "c", "C.UTF-8", "fr", "de-DE", "12"] {
++            assert_eq!(Language::from_code(bad), None, "{bad}");
++        }
++    }
++
++    #[test]
++    fn a_choice_beats_the_locale_and_english_is_the_last_resort() {
++        assert_eq!(Language::resolve(Some(Language::En), Some("zh_CN.UTF-8")), Language::En);
++        assert_eq!(Language::resolve(Some(Language::ZhCn), Some("en-US")), Language::ZhCn);
++        assert_eq!(Language::resolve(None, Some("zh_CN.UTF-8")), Language::ZhCn);
++        assert_eq!(Language::resolve(None, Some("en-GB")), Language::En);
++        assert_eq!(Language::resolve(None, Some("fr-FR")), Language::En);
++        assert_eq!(Language::resolve(None, None), Language::En);
++    }
++
++    #[test]
++    fn an_odd_stored_value_never_breaks_the_settings() {
++        #[derive(Debug, Deserialize, PartialEq)]
++        struct Holder {
++            #[serde(default, deserialize_with = "deserialize_lenient")]
++            language: Option<Language>,
++        }
++        let read = |s: &str| serde_json::from_str::<Holder>(s);
++        assert_eq!(read(r#"{"language":"zh-CN"}"#), Ok(Holder { language: Some(Language::ZhCn) }));
++        assert_eq!(read(r#"{"language":"zh_CN.UTF-8"}"#), Ok(Holder { language: Some(Language::ZhCn) }));
++        assert_eq!(read(r#"{"language":null}"#), Ok(Holder { language: None }), "follow the system");
++        assert_eq!(read("{}"), Ok(Holder { language: None }), "absent in an older file");
++        for odd in [r#"{"language":"klingon"}"#, r#"{"language":7}"#, r#"{"language":{"a":1}}"#] {
++            assert_eq!(read(odd), Ok(Holder { language: None }), "{odd}");
++        }
++    }
++}
+diff --git a/crates/csm-core/src/models/mod.rs b/crates/csm-core/src/models/mod.rs
+index 1874dfb..f9d9a77 100644
+--- a/crates/csm-core/src/models/mod.rs
++++ b/crates/csm-core/src/models/mod.rs
+@@ -4,6 +4,7 @@
+ mod alert_event;
+ mod app_state;
+ mod group;
++mod language;
+ mod open_with;
+ mod recently_closed;
+ mod run_command;
+@@ -19,6 +20,7 @@ pub use app_state::{
+     UI_ZOOM_RANGE, USAGE_RETENTION_DAYS_RANGE, WindowBounds, WindowPlacementState,
+ };
+ pub use group::SessionGroup;
++pub use language::Language;
+ pub use open_with::OpenWithEntry;
+ pub use recently_closed::RecentlyClosedEntry;
+ pub use run_command::{RunCommandItem, RunMode};
+diff --git a/crates/csm-ui/src/app.rs b/crates/csm-ui/src/app.rs
+index cc501c1..1f423e4 100644
+--- a/crates/csm-ui/src/app.rs
++++ b/crates/csm-ui/src/app.rs
+@@ -291,15 +291,15 @@ impl SettingsSection {
+ 
+     pub fn label(self) -> &'static str {
+         match self {
+-            SettingsSection::General => "General",
+-            SettingsSection::Appearance => "Appearance",
+-            SettingsSection::Keyboard => "Keyboard",
+-            SettingsSection::Groups => "Group view",
+-            SettingsSection::Mcp => "MCP",
+-            SettingsSection::Addons => "Add-ons",
+-            SettingsSection::Remote => "Remote access",
+-            SettingsSection::Usage => "Usage",
+-            SettingsSection::About => "About",
++            SettingsSection::General => crate::i18n::tr("settings.section.general"),
++            SettingsSection::Appearance => crate::i18n::tr("settings.section.appearance"),
++            SettingsSection::Keyboard => crate::i18n::tr("settings.section.keyboard"),
++            SettingsSection::Groups => crate::i18n::tr("settings.section.groups"),
++            SettingsSection::Mcp => crate::i18n::tr("settings.section.mcp"),
++            SettingsSection::Addons => crate::i18n::tr("settings.section.addons"),
++            SettingsSection::Remote => crate::i18n::tr("settings.section.remote"),
++            SettingsSection::Usage => crate::i18n::tr("settings.section.usage"),
++            SettingsSection::About => crate::i18n::tr("settings.section.about"),
+         }
+     }
+ 
+@@ -395,6 +395,9 @@ pub struct Prefs {
+     pub option_as_meta: bool,
+     /// The keyboard map: the defaults with the person's overrides (`keymap_*` tools, `csm_core::keymap`).
+     pub keymap: csm_core::keymap::Keymap,
++    /// `Language`: the person's choice. `None` keeps the start-up language, which is English
++    /// unless the host set one from the system locale (`crate::i18n::startup_language`).
++    pub language: Option<csm_core::models::Language>,
+ }
+ 
+ impl Default for Prefs {
+@@ -417,6 +420,7 @@ impl Default for Prefs {
+             shift_enter_newline: true,
+             option_as_meta: false,
+             keymap: csm_core::keymap::Keymap::default(),
++            language: None,
+         }
+     }
+ }
+@@ -913,6 +917,9 @@ impl CsmApp {
+         };
+         // The settings the screens follow (theme, terminal font size and padding, the busy warning).
+         app.dispatch.submit("settings_get", json!({}));
++        // The UI starts in English (`i18n`'s default). The stored `Language` setting takes over as
++        // soon as `settings_get` answers (`prefs_from_settings`); with none stored, the host decides
++        // whether to follow the system locale (`i18n::startup_language`, docs/i18n.md).
+         // Whether remote access is on (the title bar's indicator). A read; off and unavailable
+         // both answer quietly.
+         app.dispatch.submit("peer_status", json!({}));
+@@ -1380,8 +1387,14 @@ impl CsmApp {
+         if let Some(v) = s.values.get("Keymap") {
+             p.keymap = csm_core::keymap::Keymap::new(&csm_core::keymap::overrides_from_value(v));
+         }
++        // `Language`: an explicit code wins; `null` (or absent) keeps the start-up language
++        // (English unless the host applied the system locale).
++        p.language = s.values.get("Language").and_then(|v| v.as_str()).and_then(csm_core::models::Language::from_code);
+         crate::keys::note_keymap(&p.keymap);
+         self.prefs = p;
++        if let Some(lang) = self.prefs.language {
++            crate::i18n::set_language(lang);
++        }
+     }
+ 
+     /// Settings → Keyboard: while a chord is being recorded, the next key press is that chord, and
+diff --git a/crates/csm-ui/src/engine_backend.rs b/crates/csm-ui/src/engine_backend.rs
+index f3a52e7..775a755 100644
+--- a/crates/csm-ui/src/engine_backend.rs
++++ b/crates/csm-ui/src/engine_backend.rs
+@@ -30,6 +30,7 @@ use csm_term::input::AppAuthored;
+ use csm_term::{GridSize, Terminal};
+ 
+ use crate::backend::{Backend, Call, Notice, ToolPort};
++use crate::i18n::{tf, tr};
+ use crate::model::*;
+ use crate::terminal::{SourceState, TerminalSource, lock};
+ use crate::theme::ThemeKind;
+@@ -650,11 +651,11 @@ fn session_from_engine(s: &csm_engine::SessionView) -> SessionView {
+     };
+     let exited = s.status == EngineStatus::Exited;
+     let started = match (s.asleep, s.backend, exited) {
+-        (true, _, _) => "Asleep: the process is stopped; it starts again when woken".to_string(),
+-        (_, _, true) => "The process ended; restart or close the session".to_string(),
+-        (_, Some(b), _) if s.is_claude => format!("Running on the {b} · resumes its conversation on restart"),
+-        (_, Some(b), _) => format!("Running on the {b}"),
+-        (_, None, _) => "Starting".to_string(),
++        (true, _, _) => tr("detail.asleep").to_string(),
++        (_, _, true) => tr("detail.exited").to_string(),
++        (_, Some(b), _) if s.is_claude => tf("detail.running_on_claude", &[b]),
++        (_, Some(b), _) => tf("detail.running_on", &[b]),
++        (_, None, _) => tr("detail.starting").to_string(),
+     };
+     SessionView {
+         id: s.id.clone(),
+diff --git a/crates/csm-ui/src/i18n.rs b/crates/csm-ui/src/i18n.rs
+new file mode 100644
+index 0000000..46e0722
+--- /dev/null
++++ b/crates/csm-ui/src/i18n.rs
+@@ -0,0 +1,422 @@
++//! The UI's text: one table per language, a lookup, and the language the app is drawing in.
++//!
++//! Phase 1 covers the shell only (status words, the sidebar and its groups, the New session
++//! dialog, the settings page's own labels, and the common empty states). Text that is not in the
++//! tables yet stays English on purpose: `docs/i18n.md` lists it, and translating a screen in
++//! half is worse than leaving it whole. [`tr`] is the lookup the screens use:
++//!
++//! ```
++//! use csm_ui::i18n::tr;
++//! let _ = tr("status.working");
++//! ```
++//!
++//! Two rules keep this maintainable:
++//! - A key missing from `zh-CN` falls back to `en`, and a key missing from both draws as the key
++//!   itself (never a panic, never an empty label). A test keeps the two key sets equal.
++//! - Values are `&'static str`, so nothing is allocated per frame. `{}` marks a value's slot;
++//!   [`tf`] fills the slots left to right, which lets a translation put them in its own order.
++
++use std::sync::OnceLock;
++use std::sync::atomic::{AtomicU8, Ordering};
++
++use csm_core::models::Language;
++
++/// `(key, text)` pairs, sorted by key (the lookup binary-searches them; a test enforces this).
++pub type Table = &'static [(&'static str, &'static str)];
++
++/// English: the source language and the fallback for every other table.
++pub static EN: Table = &[
++    ("board.backlog", "Backlog"),
++    ("board.done", "Done"),
++    ("board.empty_backlog", "No tasks. + adds one."),
++    ("board.empty_done", "Nothing done yet."),
++    ("board.empty_idle", "Nothing idle."),
++    ("board.empty_needs_you", "Nobody waits for you."),
++    ("board.empty_review", "Nothing to review."),
++    ("board.empty_running", "Nothing running."),
++    ("board.idle", "Idle"),
++    ("board.more_done", "{} more done"),
++    ("board.needs_you", "Needs you"),
++    ("board.review", "Review"),
++    ("board.working", "Working"),
++    ("detail.asleep", "Asleep: the process is stopped; it starts again when woken"),
++    ("detail.exited", "The process ended; restart or close the session"),
++    ("detail.running_on", "Running on the {}"),
++    ("detail.running_on_claude", "Running on the {} · resumes its conversation on restart"),
++    ("detail.starting", "Starting"),
++    ("new_session.blank_default", "blank: the default command"),
++    ("new_session.blank_keep", "blank: keep the session's command"),
++    ("new_session.browse_tip", "Choose a folder with the system's folder dialog"),
++    ("new_session.command", "Command"),
++    ("new_session.command_session", "Command for this session"),
++    ("new_session.create_folder", "Create folder “{}” and start here"),
++    ("new_session.create_folders", "Create folders “{}” and start here"),
++    ("new_session.default_command", "the default command"),
++    ("new_session.edit_title", "Edit session"),
++    ("new_session.enter_create", "Enter asks to create the folder, then starts here."),
++    ("new_session.enter_starts", "Enter starts in “{}”. Down picks a folder below."),
++    ("new_session.folder_hint", "Type a folder name or a path"),
++    ("new_session.folder_hint_edit", "A folder path"),
++    ("new_session.folders", "Folders"),
++    ("new_session.group", "Group"),
++    ("new_session.group_hint", "New sessions join this group in the sidebar."),
++    ("new_session.hint_back", "back to the session"),
++    ("new_session.hint_cancel", "cancel"),
++    ("new_session.hint_close", "close"),
++    ("new_session.hint_command", "command"),
++    ("new_session.hint_create", "create"),
++    ("new_session.hint_folders", "folders"),
++    ("new_session.hint_keep", "start, keep open"),
++    ("new_session.hint_next", "next control"),
++    ("new_session.hint_restart", "A new folder, command or connection needs a restart"),
++    ("new_session.hint_save", "save"),
++    ("new_session.hint_start", "start {}"),
++    ("new_session.keep_tip", "Start it and keep this dialog open for the next one (Ctrl+Enter)"),
++    ("new_session.name", "Name"),
++    ("new_session.no_match", "No folder matches. Enter starts in “{}” if it exists."),
++    ("new_session.no_recent", "No recent folders yet. Type a path, or Browse… for one."),
++    ("new_session.other", "Other…"),
++    ("new_session.recent", "Recent folders"),
++    ("new_session.save", "Save"),
++    ("new_session.save_launch", "Also save it as a launch command"),
++    ("new_session.save_tip", "Save the changes (Enter)"),
++    ("new_session.ssh", "SSH"),
++    ("new_session.start", "Start"),
++    ("new_session.start_in", "Start in {}"),
++    ("new_session.start_keep", "Start and keep open"),
++    ("new_session.start_siblings", "Start {} here and in {} sibling worktrees (Enter)"),
++    ("new_session.start_tip", "Start {} (Enter)"),
++    ("new_session.this_pc", "This PC"),
++    ("new_session.title", "New session"),
++    ("new_session.where", "Where"),
++    ("new_session.wsl", "WSL"),
++    ("settings.close", "Close settings"),
++    ("settings.language", "Language"),
++    ("settings.language_follow", "System default"),
++    ("settings.language_hint", "Applies to the app's own text immediately. Anything not translated yet stays English."),
++    ("settings.loading", "Loading the settings…"),
++    ("settings.section.about", "About"),
++    ("settings.section.addons", "Add-ons"),
++    ("settings.section.appearance", "Appearance"),
++    ("settings.section.general", "General"),
++    ("settings.section.groups", "Group view"),
++    ("settings.section.keyboard", "Keyboard"),
++    ("settings.section.mcp", "MCP"),
++    ("settings.section.remote", "Remote access"),
++    ("settings.section.usage", "Usage"),
++    ("settings.title", "Settings"),
++    ("sidebar.collapse", "Click to collapse. Right-click for group actions."),
++    ("sidebar.empty_all", "No sessions yet. Ctrl+T opens a folder."),
++    ("sidebar.empty_group", "No sessions in this group yet. Drag one onto its tab, or press Ctrl+T."),
++    ("sidebar.empty_headers", "Empty. Drag a session here."),
++    ("sidebar.empty_here", "No sessions here yet."),
++    ("sidebar.expand", "Click to expand. Right-click for group actions."),
++    ("sidebar.group_actions", "Group actions (or right-click its tab)"),
++    ("sidebar.group_name", "Group name"),
++    ("sidebar.group_view.flat", "Flat list: no groups"),
++    ("sidebar.group_view.headers", "Group headers: every group, collapsible"),
++    ("sidebar.group_view.rail", "Group rail: one group at a time, panes follow it"),
++    ("sidebar.hide_inbox", "Hide the inbox. Ctrl+J still works; the badge next to Sessions brings it back."),
++    ("sidebar.inbox_divider", "Inbox divider"),
++    ("sidebar.inbox_resize", "Drag to resize the inbox. Double-click resets."),
++    ("sidebar.needs_you", "Needs you"),
++    ("sidebar.new_group", "New group"),
++    ("sidebar.new_group_hint", "New group, e.g. Client X"),
++    ("sidebar.new_group_name", "New group name"),
++    ("sidebar.new_session", "New session"),
++    ("sidebar.next", "Next"),
++    ("sidebar.next_tip", "Jump to the next session that needs you"),
++    ("sidebar.nothing_waiting", "Nothing is waiting on you."),
++    ("sidebar.peek_hide", "Hide the sessions list"),
++    ("sidebar.peek_show", "Show the sessions list"),
++    ("sidebar.rename_group", "Rename group"),
++    ("sidebar.rename_group_tip", "Double-click to rename (F2 renames the active session)"),
++    ("sidebar.rename_session", "Rename session"),
++    ("sidebar.repo_worktrees", "Worktrees of {}; its main checkout has no session here"),
++    ("sidebar.session_name", "Session name"),
++    ("sidebar.sessions", "SESSIONS"),
++    ("sidebar.show_inbox", "Show the Needs you inbox"),
++    ("sidebar.sort", "Sort sessions"),
++    ("sidebar.tab_tip", "{}. Right-click for group actions."),
++    ("sidebar.tab_tip_needs", "{} · {} need you. Right-click for group actions."),
++    ("sidebar.ungrouped", "Ungrouped"),
++    ("sidebar.unseen", "UNSEEN"),
++    ("status.approval", "Needs you: approval"),
++    ("status.asleep", "Asleep"),
++    ("status.done_unseen", "Done, unseen"),
++    ("status.error", "Error"),
++    ("status.exited", "Exited"),
++    ("status.exited_code", "Exited · code {}"),
++    ("status.idle", "Idle"),
++    ("status.question", "Needs you: question"),
++    ("status.starting", "Starting"),
++    ("status.starting_in", "Starting in {} s"),
++    ("status.working", "Working"),
++    ("status.working_progress", "Working · {}%"),
++];
++
++/// Simplified Chinese (`zh-CN`). Same keys as [`EN`], in the same order; the wording follows how
++/// Chinese tools say these things, not the English word by word (the glossary is in
++/// `docs/i18n.md`).
++pub static ZH_CN: Table = &[
++    ("board.backlog", "待办"),
++    ("board.done", "已完成"),
++    ("board.empty_backlog", "没有任务。点 + 添加。"),
++    ("board.empty_done", "还没有已完成的任务。"),
++    ("board.empty_idle", "没有空闲的会话。"),
++    ("board.empty_needs_you", "没有待你处理的事项。"),
++    ("board.empty_review", "没有待查看的内容。"),
++    ("board.empty_running", "没有正在运行的任务。"),
++    ("board.idle", "空闲"),
++    ("board.more_done", "另有 {} 项已完成"),
++    ("board.needs_you", "待处理"),
++    ("board.review", "待查看"),
++    ("board.working", "工作中"),
++    ("detail.asleep", "已休眠：进程已停止，唤醒后会重新启动"),
++    ("detail.exited", "进程已结束；可重启或关闭会话"),
++    ("detail.running_on", "运行于 {}"),
++    ("detail.running_on_claude", "运行于 {} · 重启后继续原对话"),
++    ("detail.starting", "启动中"),
++    ("new_session.blank_default", "留空：使用默认命令"),
++    ("new_session.blank_keep", "留空：沿用会话原命令"),
++    ("new_session.browse_tip", "用系统文件夹对话框选择"),
++    ("new_session.command", "命令"),
++    ("new_session.command_session", "本会话的命令"),
++    ("new_session.create_folder", "创建文件夹“{}”并在此启动"),
++    ("new_session.create_folders", "创建多级文件夹“{}”并在此启动"),
++    ("new_session.default_command", "默认命令"),
++    ("new_session.edit_title", "编辑会话"),
++    ("new_session.enter_create", "按 Enter 会先请求创建文件夹，然后在此启动。"),
++    ("new_session.enter_starts", "按 Enter 在“{}”中启动；按向下键从下方选择文件夹。"),
++    ("new_session.folder_hint", "输入文件夹名称或路径"),
++    ("new_session.folder_hint_edit", "文件夹路径"),
++    ("new_session.folders", "文件夹"),
++    ("new_session.group", "分组"),
++    ("new_session.group_hint", "新会话会加入侧栏中的这个分组。"),
++    ("new_session.hint_back", "返回会话"),
++    ("new_session.hint_cancel", "取消"),
++    ("new_session.hint_close", "关闭"),
++    ("new_session.hint_command", "命令"),
++    ("new_session.hint_create", "创建"),
++    ("new_session.hint_folders", "文件夹"),
++    ("new_session.hint_keep", "启动并保持打开"),
++    ("new_session.hint_next", "下一个控件"),
++    ("new_session.hint_restart", "新的文件夹、命令或连接需重启后生效"),
++    ("new_session.hint_save", "保存"),
++    ("new_session.hint_start", "启动 {}"),
++    ("new_session.keep_tip", "启动后保持此对话框打开，方便继续新建（Ctrl+Enter）"),
++    ("new_session.name", "名称"),
++    ("new_session.no_match", "没有匹配的文件夹。若“{}”存在，按 Enter 会在其中启动。"),
++    ("new_session.no_recent", "还没有最近使用的文件夹。输入路径，或点“浏览…”选择。"),
++    ("new_session.other", "其他…"),
++    ("new_session.recent", "最近使用"),
++    ("new_session.save", "保存"),
++    ("new_session.save_launch", "同时保存为启动命令"),
++    ("new_session.save_tip", "保存修改（Enter）"),
++    ("new_session.ssh", "SSH"),
++    ("new_session.start", "启动"),
++    ("new_session.start_in", "在 {} 处启动"),
++    ("new_session.start_keep", "启动并保持打开"),
++    ("new_session.start_siblings", "启动 {}，同时在 {} 个同级工作树中启动（Enter）"),
++    ("new_session.start_tip", "启动 {}（Enter）"),
++    ("new_session.this_pc", "本机"),
++    ("new_session.title", "新建会话"),
++    ("new_session.where", "位置"),
++    ("new_session.wsl", "WSL"),
++    ("settings.close", "关闭设置"),
++    ("settings.language", "语言"),
++    ("settings.language_follow", "跟随系统"),
++    ("settings.language_hint", "立即应用到应用自身文案。尚未翻译的内容仍显示英文。"),
++    ("settings.loading", "正在加载设置…"),
++    ("settings.section.about", "关于"),
++    ("settings.section.addons", "扩展"),
++    ("settings.section.appearance", "外观"),
++    ("settings.section.general", "常规"),
++    ("settings.section.groups", "分组视图"),
++    ("settings.section.keyboard", "键盘"),
++    ("settings.section.mcp", "MCP"),
++    ("settings.section.remote", "远程访问"),
++    ("settings.section.usage", "使用统计"),
++    ("settings.title", "设置"),
++    ("sidebar.collapse", "点击折叠。右键查看分组操作。"),
++    ("sidebar.empty_all", "还没有会话。按 Ctrl+T 打开文件夹。"),
++    ("sidebar.empty_group", "这个分组还没有会话。把会话拖到分组标签上，或按 Ctrl+T。"),
++    ("sidebar.empty_headers", "空。把会话拖到这里。"),
++    ("sidebar.empty_here", "这里还没有会话。"),
++    ("sidebar.expand", "点击展开。右键查看分组操作。"),
++    ("sidebar.group_actions", "分组操作（或右键分组标签）"),
++    ("sidebar.group_name", "分组名称"),
++    ("sidebar.group_view.flat", "平铺列表：不显示分组"),
++    ("sidebar.group_view.headers", "分组标题：显示全部分组，可折叠"),
++    ("sidebar.group_view.rail", "分组栏：一次显示一个分组，面板跟随"),
++    ("sidebar.hide_inbox", "隐藏收件箱。Ctrl+J 仍可使用；点击“会话”旁的徽标可重新显示。"),
++    ("sidebar.inbox_divider", "收件箱分隔条"),
++    ("sidebar.inbox_resize", "拖动调整收件箱高度，双击恢复默认。"),
++    ("sidebar.needs_you", "待处理"),
++    ("sidebar.new_group", "新建分组"),
++    ("sidebar.new_group_hint", "新分组，例如“客户 A”"),
++    ("sidebar.new_group_name", "新分组名称"),
++    ("sidebar.new_session", "新建会话"),
++    ("sidebar.next", "下一个"),
++    ("sidebar.next_tip", "跳到下一个待处理的会话"),
++    ("sidebar.nothing_waiting", "暂无待处理事项。"),
++    ("sidebar.peek_hide", "隐藏会话列表"),
++    ("sidebar.peek_show", "显示会话列表"),
++    ("sidebar.rename_group", "重命名分组"),
++    ("sidebar.rename_group_tip", "双击重命名（F2 重命名当前会话）"),
++    ("sidebar.rename_session", "重命名会话"),
++    ("sidebar.repo_worktrees", "{} 的工作树；其主检出版本在此没有会话"),
++    ("sidebar.session_name", "会话名称"),
++    ("sidebar.sessions", "会话"),
++    ("sidebar.show_inbox", "显示待处理收件箱"),
++    ("sidebar.sort", "会话排序"),
++    ("sidebar.tab_tip", "{}。右键查看分组操作。"),
++    ("sidebar.tab_tip_needs", "{} · {} 个待处理。右键查看分组操作。"),
++    ("sidebar.ungrouped", "未分组"),
++    ("sidebar.unseen", "未查看"),
++    ("status.approval", "待处理：等待授权"),
++    ("status.asleep", "已休眠"),
++    ("status.done_unseen", "已完成 · 未查看"),
++    ("status.error", "出错"),
++    ("status.exited", "已退出"),
++    ("status.exited_code", "已退出 · 退出码 {}"),
++    ("status.idle", "空闲"),
++    ("status.question", "待处理：等待回答"),
++    ("status.starting", "启动中"),
++    ("status.starting_in", "{} 秒后启动"),
++    ("status.working", "工作中"),
++    ("status.working_progress", "工作中 · {}%"),
++];
++
++/// The language currently drawn. English until [`set_language`] says otherwise.
++static CURRENT: AtomicU8 = AtomicU8::new(0);
++/// The first `LC_ALL` / `LC_MESSAGES` / `LANG` that says something, read once.
++static LOCALE: OnceLock<Option<String>> = OnceLock::new();
++
++fn index(lang: Language) -> u8 {
++    match lang {
++        Language::En => 0,
++        Language::ZhCn => 1,
++    }
++}
++
++fn table(lang: Language) -> Table {
++    match lang {
++        Language::En => EN,
++        Language::ZhCn => ZH_CN,
++    }
++}
++
++/// The language the app draws in.
++pub fn language() -> Language {
++    match CURRENT.load(Ordering::Relaxed) {
++        1 => Language::ZhCn,
++        _ => Language::En,
++    }
++}
++
++/// Draw in `lang` from the next frame on. The app calls this when the `Language` setting says so,
++/// and the host at start (see [`startup_language`]).
++pub fn set_language(lang: Language) {
++    CURRENT.store(index(lang), Ordering::Relaxed);
++}
++
++/// The system's locale as the environment reports it, if it says anything. Read once. Windows
++/// does not set these variables, so there only an explicit `LANG`/`LC_ALL` (or the person's
++/// choice in Settings) gives a Chinese UI; the Windows UI language would need the host to pass it
++/// in (see `docs/i18n.md`).
++pub fn system_locale() -> Option<&'static str> {
++    LOCALE.get_or_init(|| ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()))).as_deref()
++}
++
++/// The language a fresh app should draw in, from the system locale (English everywhere but a
++/// Chinese system). The UI does not call this itself: a process-wide language would also change
++/// what the UI tests draw, and they assert English on whatever machine runs them. The host calls
++/// this once at start, then the stored `Language` setting wins (`docs/i18n.md`).
++pub fn startup_language() -> Language {
++    Language::resolve(None, system_locale())
++}
++
++fn lookup(table: Table, key: &str) -> Option<&'static str> {
++    table.binary_search_by(|(k, _)| (*k).cmp(key)).ok().map(|i| table[i].1)
++}
++
++/// `key` in `lang`, falling back to English, then to the key itself (never a panic). Keys are
++/// literals, so the key itself is still `&'static str` when neither table has it.
++pub fn tr_in(lang: Language, key: &'static str) -> &'static str {
++    lookup(table(lang), key).or_else(|| lookup(EN, key)).filter(|s| !s.is_empty()).unwrap_or(key)
++}
++
++/// `key` in the language the app is drawing in (see [`language`]).
++pub fn tr(key: &'static str) -> &'static str {
++    tr_in(language(), key)
++}
++
++/// `key` with its `{}` slots filled left to right. A missing argument leaves its slot as `{}`.
++pub fn tf(key: &'static str, args: &[&str]) -> String {
++    let mut out = String::with_capacity(key.len() + 16);
++    let mut rest = tr(key);
++    for a in args {
++        match rest.split_once("{}") {
++            Some((before, after)) => {
++                out.push_str(before);
++                out.push_str(a);
++                rest = after;
++            }
++            None => {
++                out.push_str(rest);
++                return out;
++            }
++        }
++    }
++    out.push_str(rest);
++    out
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::collections::BTreeSet;
++
++    fn keys(t: Table) -> BTreeSet<&'static str> {
++        t.iter().map(|(k, _)| *k).collect()
++    }
++
++    /// The two tables name exactly the same keys, so a screen translated in one is translated in
++    /// the other. This is the phase-1 guard the plan asks for.
++    #[test]
++    fn en_and_zh_cn_have_the_same_keys() {
++        assert_eq!(keys(EN), keys(ZH_CN));
++    }
++
++    /// The lookup binary-searches, so the order is not cosmetic.
++    #[test]
++    fn both_tables_are_sorted_and_unique_and_nothing_is_empty() {
++        for t in [EN, ZH_CN] {
++            let ks: Vec<&str> = t.iter().map(|(k, _)| *k).collect();
++            let mut sorted = ks.clone();
++            sorted.sort_unstable();
++            sorted.dedup();
++            assert_eq!(ks, sorted, "a table is out of order or repeats a key");
++            assert!(t.iter().all(|(_, v)| !v.is_empty()), "an empty translation");
++        }
++    }
++
++    #[test]
++    fn a_missing_key_draws_as_its_name_and_english_is_the_fallback() {
++        assert_eq!(tr_in(Language::En, "status.working"), "Working");
++        assert_eq!(tr_in(Language::ZhCn, "status.working"), "工作中");
++        assert_eq!(tr_in(Language::ZhCn, "no.such.key"), "no.such.key");
++    }
++
++    #[test]
++    fn slots_are_filled_in_each_language_s_order() {
++        assert_eq!(tr("status.exited_code"), "Exited · code {}");
++        assert_eq!(tf("status.exited_code", &["1"]), "Exited · code 1");
++        assert_eq!(tf("status.starting_in", &["5"]), "Starting in 5 s");
++        assert_eq!(tf("sidebar.repo_worktrees", &["app"]), "Worktrees of app; its main checkout has no session here");
++        assert_eq!(tf("status.working_progress", &["40"]), "Working · 40%");
++        assert_eq!(tf("status.exited_code", &[]), "Exited · code {}");
++        assert_eq!(tf("status.exited_code", &["1", "2"]), "Exited · code 1", "extra arguments are ignored");
++    }
++}
+diff --git a/crates/csm-ui/src/lib.rs b/crates/csm-ui/src/lib.rs
+index d802bd8..d14d4f8 100644
+--- a/crates/csm-ui/src/lib.rs
++++ b/crates/csm-ui/src/lib.rs
+@@ -11,6 +11,7 @@
+ //! - [`pane_tools`]: the `pane_*` tools (the Free layout's shape is the UI's).
+ //! - [`view_overlay`]: the per-client copy of the view state, and the UI-only calls applied to it
+ //!   (not wired into the app yet).
++//! - [`i18n`]: the UI's text in English and Simplified Chinese, and the language being drawn.
+ //! - [`app`] and [`screens`]: the window.
+ #![forbid(unsafe_code)]
+ #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+@@ -27,6 +28,7 @@ pub mod engine_backend;
+ pub mod exe_icons;
+ pub mod git_model;
+ mod icon_data;
++pub mod i18n;
+ pub mod icons;
+ pub mod keys;
+ pub mod model;
+diff --git a/crates/csm-ui/src/model.rs b/crates/csm-ui/src/model.rs
+index 7f1f0aa..74379da 100644
+--- a/crates/csm-ui/src/model.rs
++++ b/crates/csm-ui/src/model.rs
+@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
+ 
+ use serde::{Deserialize, Serialize};
+ 
++use crate::i18n::{tf, tr};
+ use crate::theme::ThemeKind;
+ 
+ pub type SessionId = String;
+@@ -55,14 +56,14 @@ impl Status {
+ 
+     pub fn label(self) -> &'static str {
+         match self {
+-            Status::Starting => "Starting",
+-            Status::Working => "Working",
+-            Status::Approval => "Needs you: approval",
+-            Status::Question => "Needs you: question",
+-            Status::Done => "Done, unseen",
+-            Status::Idle => "Idle",
+-            Status::Asleep => "Asleep",
+-            Status::Error => "Error",
++            Status::Starting => tr("status.starting"),
++            Status::Working => tr("status.working"),
++            Status::Approval => tr("status.approval"),
++            Status::Question => tr("status.question"),
++            Status::Done => tr("status.done_unseen"),
++            Status::Idle => tr("status.idle"),
++            Status::Asleep => tr("status.asleep"),
++            Status::Error => tr("status.error"),
+         }
+     }
+ 
+@@ -345,15 +346,15 @@ impl SessionView {
+         }
+         if self.is_waiting_to_start() {
+             return match self.starts_in_s(now_epoch_ms()) {
+-                Some(n) => format!("Starting in {n} s"),
+-                None => "Starting".to_string(),
++                Some(n) => tf("status.starting_in", &[&n.to_string()]),
++                None => tr("status.starting").to_string(),
+             };
+         }
+         match (self.status, self.progress) {
+-            (Status::Working, Some(p)) => format!("Working · {p}%"),
++            (Status::Working, Some(p)) => tf("status.working_progress", &[&p.to_string()]),
+             (Status::Idle, _) if self.exited => match self.exit_code {
+-                Some(c) => format!("Exited · code {c}"),
+-                None => "Exited".to_string(),
++                Some(c) => tf("status.exited_code", &[&c.to_string()]),
++                None => tr("status.exited").to_string(),
+             },
+             (s, _) => s.label().to_string(),
+         }
+diff --git a/crates/csm-ui/src/screens/board.rs b/crates/csm-ui/src/screens/board.rs
+index e34fa82..2884bd6 100644
+--- a/crates/csm-ui/src/screens/board.rs
++++ b/crates/csm-ui/src/screens/board.rs
+@@ -22,6 +22,7 @@ use egui::{Align2, CornerRadius, CursorIcon, Id, Rect, Sense, Stroke, StrokeKind
+ use serde_json::json;
+ 
+ use crate::app::{Action, ConfirmState, Menu};
++use crate::i18n::{tf, tr};
+ use crate::icons;
+ use crate::model::{Scope, SessionView, Status, UiModel};
+ use crate::theme::{self, Tokens, alpha, icon, radius, semibold, size, space, text};
+@@ -44,12 +45,12 @@ impl Column {
+ 
+     pub fn label(self) -> &'static str {
+         match self {
+-            Column::Backlog => "Backlog",
+-            Column::Working => "Working",
+-            Column::NeedsYou => "Needs you",
+-            Column::Review => "Review",
+-            Column::Idle => "Idle",
+-            Column::Done => "Done",
++            Column::Backlog => tr("board.backlog"),
++            Column::Working => tr("board.working"),
++            Column::NeedsYou => tr("board.needs_you"),
++            Column::Review => tr("board.review"),
++            Column::Idle => tr("board.idle"),
++            Column::Done => tr("board.done"),
+         }
+     }
+ }
+@@ -354,16 +355,16 @@ fn column(
+                 asleep_row(ui, w, &p.asleep, scope, actions);
+             }
+             if c == Column::Done && p.done_more > 0 {
+-                ui.label(egui::RichText::new(format!("{} more done", p.done_more)).font(theme::regular(text::CAPTION)).color(t.faint));
++                ui.label(egui::RichText::new(tf("board.more_done", &[&p.done_more.to_string()])).font(theme::regular(text::CAPTION)).color(t.faint));
+             }
+             if cards.is_empty() && !(c == Column::Idle && !p.asleep.is_empty()) {
+                 let hint = match c {
+-                    Column::Backlog => "No tasks. + adds one.",
+-                    Column::Working => "Nothing running.",
+-                    Column::NeedsYou => "Nobody waits for you.",
+-                    Column::Review => "Nothing to review.",
+-                    Column::Idle => "No idle sessions.",
+-                    Column::Done => "Nothing done yet.",
++                    Column::Backlog => tr("board.empty_backlog"),
++                    Column::Working => tr("board.empty_running"),
++                    Column::NeedsYou => tr("board.empty_needs_you"),
++                    Column::Review => tr("board.empty_review"),
++                    Column::Idle => tr("board.empty_idle"),
++                    Column::Done => tr("board.empty_done"),
+                 };
+                 ui.add_space(space::SM);
+                 ui.vertical_centered(|ui| ui.label(egui::RichText::new(hint).font(theme::regular(text::CAPTION)).color(t.faint)));
+diff --git a/crates/csm-ui/src/screens/palette.rs b/crates/csm-ui/src/screens/palette.rs
+index 204b0dc..e8c6c31 100644
+--- a/crates/csm-ui/src/screens/palette.rs
++++ b/crates/csm-ui/src/screens/palette.rs
+@@ -13,6 +13,7 @@ use crate::app::{Action, CsmApp, Menu, Overlay, ProfilePick, PromptKind, QuickOp
+ use crate::backend::{ToolInfo, ToolPort};
+ use crate::dialog_keys::{self, Controls, Field, Pressed, Slot};
+ use crate::git_model::{WorktreeRow, folder_key};
++use crate::i18n::{tf, tr};
+ use crate::icons;
+ use crate::model::{SessionView, Status, UiModel, fuzzy};
+ use crate::theme::{self, Tokens, icon, radius, size, space, text};
+@@ -1532,16 +1533,29 @@ fn set_place(q: &mut QuickOpenState, place: usize, os: Os) {
+ /// The key caps of the dialog's footer and what each does.
+ fn footer_hints(q: &QuickOpenState, in_form: bool, cmd: &str) -> Vec<(&'static str, String)> {
+     if q.edit.is_some() {
+-        vec![("Enter", "save".to_string()), ("Esc", "cancel".to_string()), ("", "A new folder, command or connection needs a restart".to_string())]
++        vec![
++            ("Enter", tr("new_session.hint_save").to_string()),
++            ("Esc", tr("new_session.hint_cancel").to_string()),
++            ("", tr("new_session.hint_restart").to_string()),
++        ]
+     } else if in_form {
+-        vec![("Enter", "create".to_string()), ("Alt 1", "back to the session".to_string()), ("Esc", "close".to_string())]
++        vec![
++            ("Enter", tr("new_session.hint_create").to_string()),
++            ("Alt 1", tr("new_session.hint_back").to_string()),
++            ("Esc", tr("new_session.hint_close").to_string()),
++        ]
+     } else {
+         let short: String = cmd.chars().take(24).collect();
+-        let mut v = vec![("Enter", format!("start {short}")), ("Ctrl Enter", "start, keep open".to_string()), ("Tab", "next control".to_string()), ("Left Right", "command".to_string())];
++        let mut v = vec![
++            ("Enter", tf("new_session.hint_start", &[&short])),
++            ("Ctrl Enter", tr("new_session.hint_keep").to_string()),
++            ("Tab", tr("new_session.hint_next").to_string()),
++            ("Left Right", tr("new_session.hint_command").to_string()),
++        ];
+         if !q.remote {
+-            v.push(("Up Down", "folders".to_string()));
++            v.push(("Up Down", tr("new_session.hint_folders").to_string()));
+         }
+-        v.push(("Esc", "close".to_string()));
++        v.push(("Esc", tr("new_session.hint_close").to_string()));
+         v
+     }
+ }
+@@ -1887,21 +1901,21 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>)
+             let accent = model.session(id).map_or(t.blue, |s| t.accent(s.accent));
+             let stripe = Rect::from_center_size(pos2(hr.min.x + PAD + size::STRIPE / 2.0, hr.center().y), vec2(size::STRIPE, space::LG));
+             ui.painter().rect_filled(stripe, CornerRadius::same(radius::sm() / 2), accent);
+-            let tr = ui.painter().text(pos2(stripe.max.x + space::SM, hr.center().y), Align2::LEFT_CENTER, "Edit session", theme::semibold(text::TITLE), t.fg);
++            let tr_title = ui.painter().text(pos2(stripe.max.x + space::SM, hr.center().y), Align2::LEFT_CENTER, tr("new_session.edit_title"), theme::semibold(text::TITLE), t.fg);
+             let nr = Rect::from_min_max(
+-                pos2(tr.max.x + space::LG, hr.min.y + space::XS + space::XXS),
+-                pos2((hr.max.x - PAD - kw - space::MD).max(tr.max.x + space::LG + space::XXL), hr.max.y - space::XS - space::XXS),
++                pos2(tr_title.max.x + space::LG, hr.min.y + space::XS + space::XXS),
++                pos2((hr.max.x - PAD - kw - space::MD).max(tr_title.max.x + space::LG + space::XXL), hr.max.y - space::XS - space::XXS),
+             );
+             let name = egui::TextEdit::singleline(&mut q.name)
+                 .id(Id::new("quick-name"))
+-                .hint_text(egui::RichText::new("Name").color(t.faint))
++                .hint_text(egui::RichText::new(tr("new_session.name")).color(t.faint))
+                 .font(theme::regular(text::BODY))
+                 .vertical_align(egui::Align::Center);
+             let r = ui.put(nr, name);
+             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Session name"));
+             qstop_text(ui, &r, "session-name");
+         } else {
+-            ui.painter().text(pos2(hr.min.x + PAD, hr.center().y), Align2::LEFT_CENTER, "New session", theme::semibold(text::TITLE), t.fg);
++            ui.painter().text(pos2(hr.min.x + PAD, hr.center().y), Align2::LEFT_CENTER, tr("new_session.title"), theme::semibold(text::TITLE), t.fg);
+         }
+         if tabs_on {
+             form_tabs(ui, &new_forms, &mut q, &mut form_actions);
+@@ -1920,13 +1934,20 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>)
+             let cur = place_of(&q);
+             section(
+                 ui,
+-                "Where",
++                tr("new_session.where"),
+                 |ui| {
+                     let max = size::NEW_SESSION_CHIP_MAX_W;
+                     ui.spacing_mut().item_spacing.x = space::XS + space::XXS;
+                     // Drawn right to left; Tab reads left to right (This PC, SSH, WSL).
+                     let first = quick_reserve(ui.ctx(), place_count(Os::current()), false, "where");
+-                    for (i, l, tip) in [(2, "WSL", "A Linux distribution under WSL (Alt+R cycles)"), (1, "SSH", "A host over SSH (Alt+R cycles)"), (0, "This PC", "A local folder (Alt+R cycles)")].into_iter().filter(|(i, ..)| *i < place_count(Os::current())) {
++                    for (i, l, tip) in [
++                        (2, tr("new_session.wsl"), "A Linux distribution under WSL (Alt+R cycles)"),
++                        (1, tr("new_session.ssh"), "A host over SSH (Alt+R cycles)"),
++                        (0, tr("new_session.this_pc"), "A local folder (Alt+R cycles)"),
++                    ]
++                    .into_iter()
++                    .filter(|(i, ..)| *i < place_count(Os::current()))
++                    {
+                         let r = chip(ui, l, false, cur == i, max, tip);
+                         let label = format!("Run on: {l}");
+                         r.widget_info(move || egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, cur == i, label.clone()));
+@@ -1938,7 +1959,7 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>)
+                 |ui| {
+                     if !q.remote {
+                         // The folder: a field with Browse… beside it, then the folders it matches.
+-                        let hint = if q.edit.is_some() { "A folder path" } else { "Type a folder name or a path" };
++                        let hint = if q.edit.is_some() { tr("new_session.folder_hint_edit") } else { tr("new_session.folder_hint") };
+                         ui.horizontal(|ui| {
+                             ui.spacing_mut().item_spacing.x = space::SM;
+                             let bw = widgets::button_width(ui, Some("folder"), BROWSE, None);
+@@ -1964,7 +1985,7 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>)
+                             let field = qstop_text(ui, &resp, "folder");
+                             ui.ctx().data_mut(|d| d.insert_temp(quick_field_key(), field));
+                             // Browse…: a native folder dialog, shown by the host after this frame.
+-                            let browse_btn = widgets::button(ui, ButtonKind::Secondary, Some("folder"), BROWSE, None).on_hover_text("Choose a folder with the system's folder dialog");
++                            let browse_btn = widgets::button(ui, ButtonKind::Secondary, Some("folder"), BROWSE, None).on_hover_text(tr("new_session.browse_tip"));
+                             if qstop(ui, &browse_btn, false, "browse") {
+                                 browse = true;
+                             }
+@@ -1972,14 +1993,14 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>)
+                         // Typing resets `navigated` (below, after the card), so a change this frame counts as unset.
+                         let path_wins = q.edit.is_none() && (changed || !q.navigated) && typed_path(&q.query).is_some();
+                         ui.horizontal(|ui| {
+-                            widgets::caps(ui, if q.query.trim().is_empty() { "Recent folders" } else { "Folders" });
++                            widgets::caps(ui, if q.query.trim().is_empty() { tr("new_session.recent") } else { tr("new_session.folders") });
+                         });
+                         let create = if q.edit.is_none() { model.folder_probes.get(&folder_key(&q.query)).filter(|p| p.can_create && !p.exists && !p.missing.is_empty()) } else { None };
+                         let create = create.filter(|_| typed_path(&q.query).is_some());
+                         if let Some(p) = create {
+                             let path = q.query.trim();
+                             let many = p.missing.len() > 1;
+-                            let title = format!("Create {} “{path}” and start here", if many { "folders" } else { "folder" });
++                            let title = tf(if many { "new_session.create_folders" } else { "new_session.create_folder" }, &[path]);
+                             let caption = if many {
+                                 format!("Makes {} folders in {}: {}", p.missing.len(), p.ancestor, p.missing.join("\\"))
+                             } else {
+@@ -2007,19 +2028,19 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>)
+                         }
+                         if create.is_some() {
+                             if path_wins {
+-                                ui.add(egui::Label::new(egui::RichText::new("Enter asks to create the folder, then starts here.").font(theme::regular(text::CAPTION)).color(t.muted)).wrap());
++                                ui.add(egui::Label::new(egui::RichText::new(tr("new_session.enter_create")).font(theme::regular(text::CAPTION)).color(t.muted)).wrap());
+                             }
+                         } else if rows.is_empty() {
+                             let msg = if q.query.trim().is_empty() {
+-                                "No recent folders yet. Type a path, or Browse… for one.".to_string()
++                                tr("new_session.no_recent").to_string()
+                             } else {
+-                                format!("No folder matches. Enter starts in “{}” if it exists.", q.query.trim())
++                                tf("new_session.no_match", &[q.query.trim()])
+                             };
+                             ui.add(egui::Label::new(egui::RichText::new(msg).font(theme::regular(text::BODY)).color(t.muted)).wrap());
+                         } else if path_wins {
+                             ui.add(
+                                 egui::Label::new(
+-                                    egui::RichText::new(format!("Enter starts in “{}”. Down picks a folder below.", q.query.trim())).font(theme::regular(text::CAPTION)).color(t.muted),
++                                    egui::RichText::new(tf("new_session.enter_starts", &[q.query.trim()])).font(theme::regular(text::CAPTION)).color(t.muted),
+                                 )
+                                 .wrap(),
+                             );
+@@ -2050,8 +2071,8 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>)
+                             } else {
+                                 f.tag.clone()
+                             };
+-                            let tr = ui.painter().text(pos2(rect.max.x - space::SM, cy), Align2::RIGHT_CENTER, &tag, theme::regular(text::CAPTION), t.muted);
+-                            let mut right = tr.min.x - space::SM;
++                            let tag_rect = ui.painter().text(pos2(rect.max.x - space::SM, cy), Align2::RIGHT_CENTER, &tag, theme::regular(text::CAPTION), t.muted);
++                            let mut right = tag_rect.min.x - space::SM;
+                             if let Some(b) = &f.branch {
+                                 let cw = (widgets::text_width(ui, b, theme::mono(text::MONO_SM)) + space::XL + space::XS).min(size::BRANCH_MAX_W + space::XXL);
+                                 // A narrow dialog keeps the room for the name and path (the tooltip has the branch).
+@@ -2144,7 +2165,7 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>)
+             // COMMAND: Left and Right cycle it while the row has the focus; the first is the default.
+             section(
+                 ui,
+-                "Command",
++                tr("new_session.command"),
+                 |ui| {
+                     ui.label(egui::RichText::new("cycles").font(theme::regular(text::CAPTION)).color(t.faint));
+                     widgets::kbd(ui, "Left Right").on_hover_text("With the focus on this row, Left and Right change the command (Tab and Shift+Tab move between the controls)");
+@@ -2168,7 +2189,7 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>)
+                         // A command for this session only, typed below.
+                         let other = commands.len();
+                         let on = q.cmd >= other;
+-                        let r = chip(ui, "Other…", false, on, max, "Type a command for this session only");
++                        let r = chip(ui, tr("new_session.other"), false, on, max, "Type a command for this session only");
+                         r.widget_info(move || egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, "Command: other"));
+                         if r.clicked() {
+                             q.cmd = other;
+@@ -2196,12 +2217,12 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>)
+                     if q.cmd >= commands.len() {
+                         ui.horizontal_wrapped(|ui| {
+                             ui.spacing_mut().item_spacing = vec2(space::MD, space::SM);
+-                            let hint = if q.edit.is_some() { "blank: keep the session's command" } else { "blank: the default command" };
+-                            conn_field(ui, "Command for this session", &mut q.typed_cmd, hint, size::NEW_SESSION_FIELD_W * 1.5);
++                            let hint = if q.edit.is_some() { tr("new_session.blank_keep") } else { tr("new_session.blank_default") };
++                            conn_field(ui, tr("new_session.command_session"), &mut q.typed_cmd, hint, size::NEW_SESSION_FIELD_W * 1.5);
+                         });
+                         if q.edit.is_none() {
+                             let r = ui
+-                                .checkbox(&mut q.save_cmd, egui::RichText::new("Also save it as a launch command").font(theme::regular(text::CAPTION)))
++                                .checkbox(&mut q.save_cmd, egui::RichText::new(tr("new_session.save_launch")).font(theme::regular(text::CAPTION)))
+                                 .on_hover_text("Adds it to Settings › Launch commands, so it is a choice here next time");
+                             if qstop(ui, &r, false, "save-cmd") && !r.clicked() {
+                                 q.save_cmd = !q.save_cmd;
+@@ -2217,16 +2238,16 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>)
+             if q.edit.is_none() {
+                 section(
+                     ui,
+-                    "Group",
++                    tr("new_session.group"),
+                     |_| {},
+                     |ui| {
+                         ui.horizontal_wrapped(|ui| {
+-                            let gname = q.group.as_deref().and_then(|g| model.group(g)).map_or_else(|| "Ungrouped".to_string(), |g| g.name.clone());
++                            let gname = q.group.as_deref().and_then(|g| model.group(g)).map_or_else(|| tr("sidebar.ungrouped").to_string(), |g| g.name.clone());
+                             let gr = widgets::button(ui, ButtonKind::Secondary, Some("layers"), &gname, None).on_hover_text("The group the new session joins: suggested from the scope; pick another (Alt+G)");
+                             if qstop(ui, &gr, false, "group") || alt_group {
+                                 open_group_menu = Some(gr.rect.left_bottom());
+                             }
+-                            ui.label(egui::RichText::new("New sessions join this group in the sidebar.").font(theme::regular(text::CAPTION)).color(t.faint));
++                            ui.label(egui::RichText::new(tr("new_session.group_hint")).font(theme::regular(text::CAPTION)).color(t.faint));
+                         });
+                     },
+                 );
+@@ -2235,27 +2256,27 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>)
+         // Footer: the keys, and the buttons that do the same.
+         let cmd = match commands.get(q.cmd) {
+             Some(c) => c.clone(),
+-            None if q.typed_cmd.trim().is_empty() => "the default command".to_string(),
++            None if q.typed_cmd.trim().is_empty() => tr("new_session.default_command").to_string(),
+             None => q.typed_cmd.trim().to_string(),
+         };
+         let hints = footer_hints(&q, form.is_some(), &cmd);
+         let edit = q.edit.is_some();
+         let nsib = q.siblings.len();
+         let start_label = if edit {
+-            "Save".to_string()
++            tr("new_session.save").to_string()
+         } else if nsib > 0 {
+-            format!("Start in {}", nsib + 1)
++            tf("new_session.start_in", &[&(nsib + 1).to_string()])
+         } else {
+-            "Start".to_string()
++            tr("new_session.start").to_string()
+         };
+         let start_tip = if edit {
+-            "Save the changes (Enter)".to_string()
++            tr("new_session.save_tip").to_string()
+         } else if nsib > 0 {
+-            format!("Start {cmd} here and in {nsib} sibling worktree{} (Enter)", if nsib == 1 { "" } else { "s" })
++            tf("new_session.start_siblings", &[&cmd, &nsib.to_string()])
+         } else {
+-            format!("Start {cmd} (Enter)")
++            tf("new_session.start_tip", &[&cmd])
+         };
+-        let keep_label = "Start and keep open";
++        let keep_label = tr("new_session.start_keep");
+         let mut buttons = |ui: &mut Ui| {
+             if form.is_some() {
+                 return;
+@@ -2271,7 +2292,7 @@ fn quick_open(ctx: &egui::Context, app: &mut CsmApp, actions: &mut Vec<Action>)
+                 let keep = ui
+                     .add_enabled_ui(can_start, |ui| {
+                         widgets::button(ui, ButtonKind::Secondary, None, keep_label, None)
+-                            .on_hover_text(crate::keys::os_label("Start it and keep this dialog open for the next one (Ctrl+Enter)").into_owned())
++                            .on_hover_text(tr("new_session.keep_tip"))
+                     })
+                     .inner;
+                 if qstop_at(ui, &keep, keep_first) && can_start {
+diff --git a/crates/csm-ui/src/screens/settings.rs b/crates/csm-ui/src/screens/settings.rs
+index 2b7d903..cc23b02 100644
+--- a/crates/csm-ui/src/screens/settings.rs
++++ b/crates/csm-ui/src/screens/settings.rs
+@@ -7,10 +7,12 @@ use egui::{Align2, CornerRadius, Id, Rect, Sense, Stroke, Ui, UiBuilder, Vec2, p
+ use serde_json::{Value, json};
+ 
+ use crate::app::{Action, CsmApp, SettingsSection};
++use crate::i18n::tr;
+ use crate::icons;
+ use crate::model::GroupMode;
+ use crate::theme::{self, Tokens, icon, radius, semibold, size, space, text};
+ use crate::widgets::{self, ButtonKind};
++use csm_core::models::Language;
+ use csm_core::terminal_font::{BUILTIN_LABEL, FamilyChoice, family_choice};
+ 
+ fn set(key: &str, value: Value) -> Action {
+@@ -27,7 +29,7 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
+     ui.painter().rect_filled(nav, 0.0, t.mantle);
+     ui.painter().vline(nav.max.x - size::HAIRLINE / 2.0, nav.y_range(), Stroke::new(size::HAIRLINE, t.surface0));
+     let head_y = nav.min.y + space::LG + space::SM;
+-    ui.painter().text(pos2(nav.min.x + space::LG, head_y), Align2::LEFT_CENTER, "Settings", semibold(text::TITLE), t.fg);
++    ui.painter().text(pos2(nav.min.x + space::LG, head_y), Align2::LEFT_CENTER, tr("settings.title"), semibold(text::TITLE), t.fg);
+     let mut y = head_y + space::XL;
+     for sec in SettingsSection::ALL {
+         let r = Rect::from_min_size(pos2(nav.min.x + space::SM, y), vec2(nav.width() - space::LG, size::CONTROL + space::XS));
+@@ -59,7 +61,7 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
+     }
+     let close = Rect::from_min_size(pos2(nav.min.x + space::SM, nav.max.y - size::CONTROL - space::MD), vec2(nav.width() - space::LG, size::CONTROL));
+     if ui
+-        .scope_builder(UiBuilder::new().max_rect(close), |ui| widgets::button(ui, ButtonKind::Ghost, Some("x"), "Close settings", Some("Esc")))
++        .scope_builder(UiBuilder::new().max_rect(close), |ui| widgets::button(ui, ButtonKind::Ghost, Some("x"), tr("settings.close"), Some("Esc")))
+         .inner
+         .clicked()
+     {
+@@ -77,7 +79,7 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
+             ui.label(egui::RichText::new(app.ui.settings.section.label()).font(semibold(text::TITLE)).color(t.fg));
+             ui.add_space(space::XS);
+             if app.ui.settings.values.is_empty() {
+-                ui.label(egui::RichText::new("Loading the settings…").font(theme::regular(text::BODY)).color(t.muted));
++                ui.label(egui::RichText::new(tr("settings.loading")).font(theme::regular(text::BODY)).color(t.muted));
+                 return;
+             }
+             match app.ui.settings.section {
+@@ -447,7 +449,33 @@ fn storage(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
+     });
+ }
+ 
++/// Settings › Appearance › Language: the UI's language (`Language`). "System default" writes
++/// `null` (follow the system locale; English unless the host applies one) and switches to that
++/// locale at once, as do the other two with their code. The switch is immediate, then
++/// `settings_set` persists it; a failed save leaves the app drawing in the picked language until
++/// the next start.
++fn language(ui: &mut Ui, app: &CsmApp, actions: &mut Vec<Action>) {
++    section(ui, tr("settings.language"));
++    let names = [tr("settings.language_follow"), Language::En.name(), Language::ZhCn.name()];
++    let selected = match app.prefs.language {
++        None => Some(0),
++        Some(Language::En) => Some(1),
++        Some(Language::ZhCn) => Some(2),
++    };
++    if let Some(i) = widgets::segmented(ui, tr("settings.language"), &names, selected) {
++        let (value, shown) = match i {
++            1 => (json!("en"), Language::En),
++            2 => (json!("zh-CN"), Language::ZhCn),
++            _ => (Value::Null, crate::i18n::startup_language()),
++        };
++        crate::i18n::set_language(shown);
++        actions.push(set("Language", value));
++    }
++    caption(ui, tr("settings.language_hint"));
++}
++
+ fn appearance(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
++    language(ui, app, actions);
+     section(ui, "Theme");
+     let cur = app.ui.settings.str("Theme").unwrap_or("dark").to_ascii_lowercase();
+     let options = ["Dark", "Light", "System"];
+diff --git a/crates/csm-ui/src/screens/sidebar.rs b/crates/csm-ui/src/screens/sidebar.rs
+index 09d3e7f..6800cd3 100644
+--- a/crates/csm-ui/src/screens/sidebar.rs
++++ b/crates/csm-ui/src/screens/sidebar.rs
+@@ -13,6 +13,7 @@ use egui::{Align2, CornerRadius, CursorIcon, Id, Key, Modifiers, Order, Rect, Se
+ use serde_json::json;
+ 
+ use crate::app::{Action, CsmApp, InlineTarget, Menu, consume_exact};
++use crate::i18n::{tf, tr};
+ use crate::icons;
+ use crate::list_keys::{self, Axis};
+ use crate::model::{GroupMode, Kind, Scope, SessionView, Status, UiModel, initials};
+@@ -127,8 +128,8 @@ pub fn rail(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
+         let name = model.scope_name(&scope);
+         let tip = match (&scope, n) {
+             (Scope::All, _) => name.clone(),
+-            (_, 0) => format!("{name}. Right-click for group actions."),
+-            (_, n) => format!("{name} · {n} need you. Right-click for group actions."),
++            (_, 0) => tf("sidebar.tab_tip", &[&name]),
++            (_, n) => tf("sidebar.tab_tip_needs", &[&name, &n.to_string()]),
+         };
+         named(&resp, WidgetType::Button, format!("Group tab: {name}"));
+         let resp = resp.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand);
+@@ -151,7 +152,7 @@ pub fn rail(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
+         tab(ui, Scope::Group(g.id.clone()), initials(&g.name), &mut y);
+     }
+     let add = Rect::from_center_size(pos2(cx, y + size::CONTROL / 2.0), vec2(size::RAIL_TAB, size::CONTROL));
+-    if widgets::icon_button_at(ui, add, Id::new("rail-add"), "plus", false, "New group").clicked() {
++    if widgets::icon_button_at(ui, add, Id::new("rail-add"), "plus", false, tr("sidebar.new_group")).clicked() {
+         actions.push(Action::NewGroupPrompt);
+     }
+     if app.ui.compact {
+@@ -164,14 +165,14 @@ pub fn rail(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
+             Id::new("rail-peek"),
+             "panelL",
+             peek,
+-            if peek { "Hide the sessions list" } else { "Show the sessions list" },
++            if peek { tr("sidebar.peek_hide") } else { tr("sidebar.peek_show") },
+         )
+         .clicked()
+         {
+             app.ui.peek_sidebar = !peek;
+         }
+         let nb = Rect::from_center_size(pos2(cx, b.min.y - space::XS - size::CONTROL / 2.0), vec2(size::RAIL_TAB, size::CONTROL));
+-        if widgets::icon_button_at(ui, nb, Id::new("rail-new"), "terminal", false, "New session  Ctrl+T").clicked() {
++        if widgets::icon_button_at(ui, nb, Id::new("rail-new"), "terminal", false, &format!("{}  Ctrl+T", tr("sidebar.new_session"))).clicked() {
+             actions.push(Action::OpenQuickOpen { group: None });
+         }
+     }
+@@ -250,12 +251,12 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
+         // The divider between the inbox and the session list.
+         let grip = Rect::from_min_max(pos2(rect.min.x, top), pos2(rect.max.x, top + size::SPLIT_GRIP));
+         let resp = ui.interact(grip, Id::new("inbox-split"), Sense::click_and_drag());
+-        named(&resp, WidgetType::Other, "Inbox divider");
++        named(&resp, WidgetType::Other, tr("sidebar.inbox_divider"));
+         let dragging = resp.dragged();
+         let lit = dragging || resp.hovered();
+         let line = Rect::from_center_size(grip.center(), vec2(grip.width() * 0.3, space::XS - size::HAIRLINE));
+         ui.painter().rect_filled(line, CornerRadius::same(radius::sm() / 2), if lit { t.blue } else { t.surface0 });
+-        let resp = resp.on_hover_cursor(CursorIcon::ResizeRow).on_hover_text("Drag to resize the inbox. Double-click resets.");
++        let resp = resp.on_hover_cursor(CursorIcon::ResizeRow).on_hover_text(tr("sidebar.inbox_resize"));
+         // A triple click (a double click right after another click) resets it too.
+         if resp.double_clicked() || resp.triple_clicked() {
+             app.ui.drags.inbox_h = None;
+@@ -279,11 +280,11 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
+     ui.painter().hline(foot.x_range(), foot.min.y, Stroke::new(size::HAIRLINE, t.surface0));
+     ui.scope_builder(UiBuilder::new().max_rect(foot.shrink(space::SM)), |ui| {
+         ui.horizontal_centered(|ui| {
+-            if widgets::button(ui, ButtonKind::Ghost, Some("plus"), "New session", Some("Ctrl T")).clicked() {
++            if widgets::button(ui, ButtonKind::Ghost, Some("plus"), tr("sidebar.new_session"), Some("Ctrl T")).clicked() {
+                 actions.push(Action::OpenQuickOpen { group: None });
+             }
+             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+-                if widgets::icon_button(ui, "layers", size::CONTROL, false, "New group").clicked() {
++                if widgets::icon_button(ui, "layers", size::CONTROL, false, tr("sidebar.new_group")).clicked() {
+                     actions.push(Action::NewGroupPrompt);
+                 }
+             });
+@@ -296,7 +297,7 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
+         section_header(ui, app, actions);
+         if inline_is(app, &InlineTarget::NewGroup) {
+             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), size::CONTROL), Sense::hover());
+-            inline_field(ui, app, r.shrink2(vec2(space::XXS, space::XXS)), "New group name", "New group, e.g. Client X", actions);
++            inline_field(ui, app, r.shrink2(vec2(space::XXS, space::XXS)), tr("sidebar.new_group_name"), tr("sidebar.new_group_hint"), actions);
+             ui.add_space(space::XS);
+         }
+         let list_top = ui.cursor().min.y;
+@@ -355,9 +356,9 @@ fn empty_scope(ui: &mut Ui, model: &UiModel, scope: &Scope) {
+     let t = Tokens::get(ui.ctx());
+     ui.add_space(space::SM);
+     let msg = match scope {
+-        Scope::Group(_) => "No sessions in this group yet. Drag one onto its tab, or press Ctrl+T.",
+-        Scope::All if model.sessions.is_empty() => "No sessions yet. Ctrl+T opens a folder.",
+-        Scope::All => "No sessions here yet.",
++        Scope::Group(_) => tr("sidebar.empty_group"),
++        Scope::All if model.sessions.is_empty() => tr("sidebar.empty_all"),
++        Scope::All => tr("sidebar.empty_here"),
+     };
+     ui.horizontal(|ui| {
+         ui.add_space(space::XS + space::XXS);
+@@ -651,7 +652,7 @@ fn repo_header(ui: &mut Ui, name: &str, count: usize) -> Rect {
+         rect.width() - space::XXL,
+     );
+     named(&resp, WidgetType::Label, format!("Repo: {label}"));
+-    resp.on_hover_text(format!("Worktrees of {name}; its main checkout has no session here"));
++    resp.on_hover_text(tf("sidebar.repo_worktrees", &[name]));
+     rect
+ }
+ 
+@@ -671,8 +672,8 @@ fn inbox(ui: &mut Ui, app: &mut CsmApp, pane: Rect, actions: &mut Vec<Action>) {
+     let cy = head.center().y + space::XXS;
+     let ir = Rect::from_min_size(pos2(head.min.x + space::ROW_X, cy - icon::LG / 2.0), Vec2::splat(icon::LG));
+     icons::paint(ui, ir, "inbox", icon::LG, t.fg);
+-    let tr = ui.painter().text(pos2(ir.max.x + space::SM, cy), Align2::LEFT_CENTER, "Needs you", semibold(text::BODY), t.fg);
+-    let cw = widgets::paint_count(ui, pos2(tr.max.x + space::SM + space::XS + space::XXS, cy), needs.len(), needs.is_empty(), size::COUNT);
++    let tr_title = ui.painter().text(pos2(ir.max.x + space::SM, cy), Align2::LEFT_CENTER, tr("sidebar.needs_you"), semibold(text::BODY), t.fg);
++    let cw = widgets::paint_count(ui, pos2(tr_title.max.x + space::SM + space::XS + space::XXS, cy), needs.len(), needs.is_empty(), size::COUNT);
+     let _ = cw;
+     let close = Rect::from_center_size(pos2(head.max.x - space::SM - size::CONTROL_SM / 2.0, cy), Vec2::splat(size::CONTROL_SM));
+     if widgets::icon_button_at(
+@@ -681,14 +682,14 @@ fn inbox(ui: &mut Ui, app: &mut CsmApp, pane: Rect, actions: &mut Vec<Action>) {
+         Id::new("inbox-close"),
+         "x",
+         false,
+-        "Hide the inbox. Ctrl+J still works; the badge next to Sessions brings it back.",
++        tr("sidebar.hide_inbox"),
+     )
+     .clicked()
+     {
+         actions.push(Action::Tool("inbox_panel_set", json!({"open": false})));
+     }
+     let kw = widgets::kbd_width(ui, "Ctrl J");
+-    let next_w = widgets::text_width(ui, "Next", theme::regular(text::CAPTION)) + kw + space::SM + space::SM;
++    let next_w = widgets::text_width(ui, tr("sidebar.next"), theme::regular(text::CAPTION)) + kw + space::SM + space::SM;
+     let next = Rect::from_min_max(
+         pos2(close.min.x - space::XS - next_w, cy - size::KBD / 2.0 - space::XXS),
+         pos2(close.min.x - space::XS, cy + size::KBD / 2.0 + space::XXS),
+@@ -700,12 +701,12 @@ fn inbox(ui: &mut Ui, app: &mut CsmApp, pane: Rect, actions: &mut Vec<Action>) {
+     ui.painter().text(
+         pos2(next.min.x + space::XS + space::XXS, cy),
+         Align2::LEFT_CENTER,
+-        "Next",
++        tr("sidebar.next"),
+         theme::regular(text::CAPTION),
+         if nr.hovered() { t.fg } else { t.muted },
+     );
+     widgets::paint_kbd(ui, Rect::from_min_size(pos2(next.max.x - space::XS - kw, cy - size::KBD / 2.0), vec2(kw, size::KBD)), "Ctrl J");
+-    named(&nr, WidgetType::Button, "Jump to the next session that needs you");
++    named(&nr, WidgetType::Button, tr("sidebar.next_tip"));
+     if nr.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+         actions.push(Action::Tool("inbox_next", json!({})));
+     }
+@@ -717,7 +718,7 @@ fn inbox(ui: &mut Ui, app: &mut CsmApp, pane: Rect, actions: &mut Vec<Action>) {
+             if needs.is_empty() {
+                 ui.horizontal(|ui| {
+                     ui.add_space(space::ROW_X);
+-                    ui.label(egui::RichText::new("Nothing is waiting on you.").color(t.muted).size(text::CAPTION));
++                    ui.label(egui::RichText::new(tr("sidebar.nothing_waiting")).color(t.muted).size(text::CAPTION));
+                 });
+             }
+             for s in &needs {
+@@ -727,7 +728,7 @@ fn inbox(ui: &mut Ui, app: &mut CsmApp, pane: Rect, actions: &mut Vec<Action>) {
+                 ui.add_space(space::XS + space::XXS);
+                 ui.horizontal(|ui| {
+                     ui.add_space(space::ROW_X);
+-                    ui.label(egui::RichText::new("UNSEEN").font(semibold(text::CAPS)).color(t.faint));
++                    ui.label(egui::RichText::new(tr("sidebar.unseen")).font(semibold(text::CAPS)).color(t.faint));
+                 });
+                 for s in &unseen {
+                     inbox_row(ui, &model, s, &order, actions);
+@@ -792,7 +793,7 @@ fn section_header(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
+     let model = app.model.clone();
+     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), size::CONTROL_SM), Sense::hover());
+     let cy = rect.center().y;
+-    let r = ui.painter().text(pos2(rect.min.x + space::XS + space::XXS, cy), Align2::LEFT_CENTER, "SESSIONS", semibold(text::CAPS), t.muted);
++    let r = ui.painter().text(pos2(rect.min.x + space::XS + space::XXS, cy), Align2::LEFT_CENTER, tr("sidebar.sessions"), semibold(text::CAPS), t.muted);
+     let mut x = r.max.x + space::XS + space::XXS;
+     if !model.inbox_panel.open {
+         // The reopen badge: the Needs-you count next to "Sessions".
+@@ -811,8 +812,8 @@ fn section_header(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
+             fg,
+         );
+         ui.painter().text(pos2(br.max.x - space::XS - space::XXS / 2.0, cy), Align2::RIGHT_CENTER, label, semibold(text::TINY), fg);
+-        named(&resp, WidgetType::Button, "Show the Needs you inbox");
+-        if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Show the Needs you inbox").clicked() {
++        named(&resp, WidgetType::Button, tr("sidebar.show_inbox"));
++        if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("sidebar.show_inbox")).clicked() {
+             actions.push(Action::Tool("inbox_panel_set", json!({"open": true})));
+         }
+         x = br.max.x + space::XS;
+@@ -822,14 +823,14 @@ fn section_header(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
+     let open = matches!(app.ui.menu, Some(Menu::Sort { .. }));
+     let at = pos2(sr.min.x, sr.max.y + space::XS);
+     app.ui.sort_at = Some(at);
+-    if widgets::icon_button_at(ui, sr, Id::new("sort-sessions"), "sort", open, "Sort sessions").clicked() {
++    if widgets::icon_button_at(ui, sr, Id::new("sort-sessions"), "sort", open, tr("sidebar.sort")).clicked() {
+         actions.push(Action::OpenMenu(Menu::Sort { at }));
+     }
+     // The group-view switch.
+     let views = [
+-        (GroupMode::Rail, "rail", "Group rail: one group at a time, panes follow it"),
+-        (GroupMode::Headers, "layers", "Group headers: every group, collapsible"),
+-        (GroupMode::Flat, "list", "Flat list: no groups"),
++        (GroupMode::Rail, "rail", tr("sidebar.group_view.rail")),
++        (GroupMode::Headers, "layers", tr("sidebar.group_view.headers")),
++        (GroupMode::Flat, "list", tr("sidebar.group_view.flat")),
+     ];
+     let bw = space::XL - space::XXS;
+     let bh = space::LG + space::XXS;
+@@ -888,7 +889,7 @@ fn scope_header(ui: &mut Ui, app: &mut CsmApp, scope: &Scope, actions: &mut Vec<
+     if renaming {
+         let fr =
+             Rect::from_min_max(pos2(rect.min.x, rect.min.y + space::XXS), pos2(rect.max.x - size::CONTROL_SM - space::XS, rect.max.y - space::XXS));
+-        inline_field(ui, app, fr, "Rename group", "Group name", actions);
++        inline_field(ui, app, fr, tr("sidebar.rename_group"), tr("sidebar.group_name"), actions);
+     } else {
+         let name = model.scope_name(scope);
+         // The name and its count end before the group's ⋯ button.
+@@ -903,14 +904,14 @@ fn scope_header(ui: &mut Ui, app: &mut CsmApp, scope: &Scope, actions: &mut Vec<
+         if let Scope::Group(g) = scope {
+             // Double-click the name to rename it in place.
+             let hr = ui.interact(nr, Id::new(("scope-name", g.clone())), Sense::click());
+-            if hr.on_hover_text("Double-click to rename (F2 renames the active session)").double_clicked() {
++            if hr.on_hover_text(tr("sidebar.rename_group_tip")).double_clicked() {
+                 actions.push(Action::StartGroupRename(g.clone()));
+             }
+         }
+     }
+     if let Scope::Group(g) = scope {
+         let b = Rect::from_center_size(pos2(rect.max.x - space::XXS - size::CONTROL_SM / 2.0, cy), Vec2::splat(size::CONTROL_SM));
+-        if widgets::icon_button_at(ui, b, Id::new(("scope-more", g.clone())), "more", false, "Group actions (or right-click its tab)").clicked() {
++        if widgets::icon_button_at(ui, b, Id::new(("scope-more", g.clone())), "more", false, tr("sidebar.group_actions")).clicked() {
+             actions.push(Action::OpenMenu(Menu::Group { group: g.clone(), at: pos2(b.max.x + space::XS, b.min.y) }));
+         }
+     }
+@@ -921,7 +922,7 @@ fn headers_view(ui: &mut Ui, app: &mut CsmApp, rows: &mut Vec<SidebarRow>, actio
+     let model = app.model.clone();
+     let mut scopes: Vec<(Scope, String)> = model.groups.iter().map(|g| (Scope::Group(g.id.clone()), g.name.clone())).collect();
+     if model.sessions.iter().any(|s| s.group.as_ref().is_none_or(|g| model.group(g).is_none())) {
+-        scopes.push((Scope::All, "Ungrouped".into()));
++        scopes.push((Scope::All, tr("sidebar.ungrouped").into()));
+     }
+     for (scope, name) in scopes {
+         let ss: Vec<&SessionView> = match &scope {
+@@ -987,7 +988,7 @@ fn headers_view(ui: &mut Ui, app: &mut CsmApp, rows: &mut Vec<SidebarRow>, actio
+         let name_x = ch.max.x + space::XS + space::XXS;
+         let nr = if renaming {
+             let fr = Rect::from_min_max(pos2(ch.max.x + space::XS, rect.min.y + space::XXS), pos2(rect.max.x - space::XL, rect.max.y - space::XXS));
+-            inline_field(ui, app, fr, "Rename group", "Group name", actions);
++            inline_field(ui, app, fr, tr("sidebar.rename_group"), tr("sidebar.group_name"), actions);
+             fr
+         } else {
+             let name_w = (limit - count_w - name_x).max(0.0);
+@@ -1038,11 +1039,7 @@ fn headers_view(ui: &mut Ui, app: &mut CsmApp, rows: &mut Vec<SidebarRow>, actio
+             );
+         }
+         named(&resp, WidgetType::Button, format!("Group: {name}"));
+-        let resp = resp.on_hover_text(if collapsed {
+-            "Click to expand. Right-click for group actions."
+-        } else {
+-            "Click to collapse. Right-click for group actions."
+-        });
++        let resp = resp.on_hover_text(if collapsed { tr("sidebar.expand") } else { tr("sidebar.collapse") });
+         if resp.clicked() {
+             actions.push(Action::ToggleCollapse(gid.clone()));
+         }
+@@ -1065,7 +1062,7 @@ fn headers_view(ui: &mut Ui, app: &mut CsmApp, rows: &mut Vec<SidebarRow>, actio
+             if ss.is_empty() {
+                 ui.horizontal(|ui| {
+                     ui.add_space(space::LG + space::XS);
+-                    ui.label(egui::RichText::new("Empty. Drag a session here.").color(t.faint).size(text::CAPTION));
++                    ui.label(egui::RichText::new(tr("sidebar.empty_headers")).color(t.faint).size(text::CAPTION));
+                 });
+             }
+         }
+@@ -1202,7 +1199,7 @@ fn row_at(ui: &mut Ui, app: &mut CsmApp, s: &SessionView, nested: bool, actions:
+     let bw = badge.map_or(0.0, |b| widgets::text_width(&child, b, semibold(text::CAPS)) + space::SM + space::XS);
+     if inline_is(app, &InlineTarget::Session(s.id.clone())) {
+         let fr = Rect::from_min_max(pos2(x - space::XS, cy - size::ROW / 2.0 + space::XXS), pos2(gx - space::XS, cy + size::ROW / 2.0 - space::XXS));
+-        inline_field(ui, app, fr, "Rename session", "Session name", actions);
++        inline_field(ui, app, fr, tr("sidebar.rename_session"), tr("sidebar.session_name"), actions);
+     } else {
+         let nr = widgets::paint_text(&child, pos2(x, cy), Align2::LEFT_CENTER, &s.name, theme::regular(text::BODY), name_color, right - x - bw);
+         if let Some(b) = badge {
+diff --git a/crates/csm-ui/tests/ui_glyphs.rs b/crates/csm-ui/tests/ui_glyphs.rs
+index f06c547..f9ef1ed 100644
+--- a/crates/csm-ui/tests/ui_glyphs.rs
++++ b/crates/csm-ui/tests/ui_glyphs.rs
+@@ -123,10 +123,15 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+ /// Source that is not UI text: the terminal draws with its own font chain (and its tests hold
+ /// arbitrary PTY output), and `#[cfg(test)]` blocks hold fixtures. Unit tests start at the
+ /// first `#[cfg(test)]` by this crate's convention (they sit at the end of a file).
++///
++/// `i18n.rs` is left out too: its `zh-CN` table is Chinese by design, so this test (which checks
++/// the Latin/symbol font chain) would flag every ideograph until the bundled Noto Sans SC lands.
++/// That font's own `cjk_text_has_a_glyph_in_the_bundled_fonts` is the guard for it; see
++/// `docs/i18n.md`.
+ fn ui_source(path: &Path, text: &str) -> Option<String> {
+     let rel = path.to_string_lossy().replace('\\', "/");
+     // The demo's Claude transcripts are terminal output too (drawn by the terminal's font chain).
+-    if rel.contains("/src/terminal/") || rel.ends_with("/src/demo/transcripts.rs") {
++    if rel.contains("/src/terminal/") || rel.ends_with("/src/demo/transcripts.rs") || rel.ends_with("/src/i18n.rs") {
+         return None;
+     }
+     Some(match text.find("#[cfg(test)]") {
+diff --git a/docs/i18n.md b/docs/i18n.md
+new file mode 100644
+index 0000000..b8bc967
+--- /dev/null
++++ b/docs/i18n.md
+@@ -0,0 +1,142 @@
++# Chinese in the UI, phase 1
++
++The first, deliberately small step of Simplified Chinese support: the shell of the app, a
++maintainable text table, and a language setting that follows the system by default. Text outside
++the shell stays English on purpose; the TODO list at the end is what phase 2 has left.
++
++## Where it lives
++
++| Piece | Path |
++|---|---|
++| The two tables, the lookup, the language being drawn | `crates/csm-ui/src/i18n.rs` |
++| The setting (`Language`) and its tolerant reader | `crates/csm-core/src/models/language.rs`, `crates/csm-core/src/models/app_state.rs` |
++| The settings picker | `crates/csm-ui/src/screens/settings.rs` (`language`) |
++| CPU text (status words, sidebar, Board, New session, settings labels) | the `screens/*` files calling `i18n::tr` |
++
++No i18n crate is added. The repository had none, and the tables are a few hundred lines.
++
++## The setting
++
++`state.json` gains `"Language": "en" | "zh-CN" | null`:
++
++- English is the default: a file with no `Language`, or `null`, draws English until something says
++  otherwise.
++- `null` means "follow the system locale": English unless the locale names Chinese (`zh`,
++  `zh_CN.UTF-8`, `zh-Hans`...), in which case the app should start in Simplified Chinese.
++  `csm_core::models::Language::resolve` is the one function that decides this, and
++  `csm_ui::i18n::startup_language()` reads the locale (`LC_ALL`, `LC_MESSAGES`, `LANG`) and applies
++  it. **Known gap:** the last step is the host's one-line call at start, and `apps/*` is outside
++  this phase's file scope. Without it a Chinese system still starts in English until the person
++  picks 简体中文 (or clicks System default, which applies the locale at once and stores `null` for
++  the next start).
++- `"en"` / `"zh-CN"`: the person's explicit choice, which always wins over the locale (including
++  English on a Chinese system). Picked in Settings › Appearance › Language; saved through
++  `settings_set`, so it is a normal setting that CLI/MCP callers also see. External MCP callers may
++  not change it (it is not in `MCP_SETTABLE_KEYS`): switching the language of the person's window
++  is theirs to do.
++- The field is read leniently: `zh_CN`, `zh-Hans`, `en-US` and a non-string value are folded into
++  their language or into "follow the system"; they never make the settings unreadable. That is also
++  the migration, so no later pass over the state is needed.
++
++The picker has three choices — System default, English, 简体中文 — and switches immediately before
++the save returns, so the effect of a click is visible even if the save fails.
++
++The UI's language is a process-wide value (`i18n::set_language`), because phase 1 keeps the change
++small instead of passing a language through every screen. Tests are deterministic because nothing
++reads the locale unless the host asks for it: a test process draws English.
++
++## Glossary
++
++One word per concept, everywhere:
++
++| English | 简体中文 | Notes |
++|---|---|---|
++| session | 会话 | The unit the app hosts. Never "任务" (that is a Board task) or "窗口". |
++| workspace | 工作区 | Kept for the VS Code-style notion only; the app itself says folder. |
++| agent | 智能体 | A CLI Agent as a concept. Product names stay as written: Claude Code, Codex, Gemini CLI. |
++| group | 分组 | The sidebar's sections and rail tabs. |
++| folder | 文件夹 | Working folder / 工作文件夹 in sentences. |
++| needs you | 待处理 | Inbox, statuses, counts. "待处理：等待授权" / "待处理：等待回答" for the two reasons. |
++| working | 工作中 | The status word and the Board column. |
++| idle | 空闲 | |
++| asleep | 已休眠 | Sleep/Wake stay 休眠 / 唤醒. |
++| done, unseen | 已完成 · 未查看 | The status word; the inbox section is 未查看. |
++| error | 出错 | |
++| starting | 启动中 | Launch is 启动. |
++| exited | 已退出 | With the code: 已退出 · 退出码 N. |
++| board | 看板 | Backlog 待办, Review 待查看. |
++| inbox | 收件箱 | The Needs-you panel. |
++| settings | 设置 | Add-ons 扩展, Remote access 远程访问, Usage 使用统计. |
++
++Style: say what the action does the way Chinese tools do ("启动并保持打开", "跟随系统"), not word for
++word ("开始并且保持打开", "跟随系统语言环境"). Full-width punctuation inside Chinese sentences;
++shortcuts and key names stay Latin (`Ctrl+T`, `Enter`, `F2`).
++
++## Adding or changing text
++
++1. Add the key to both tables in `i18n.rs`, keeping each table sorted by key (the lookup
++   binary-searches; a test enforces the order and uniqueness).
++2. A key missing from `zh-CN` falls back to English; a key missing from both draws as the key
++   itself. A test keeps the two key sets equal, so this only happens before both are filled in.
++3. Values are `&'static str`: no allocation per frame. Put `{}` where a value goes and call
++   `i18n::tf(key, &[...])`; a translation may move the slots in its sentence.
++4. Do not translate: session names, folder paths, command lines, group names, product names,
++   tool ids and `widget_info` names that tests and screen readers match.
++
++## Fonts
++
++The tables are only half of it: Figtree and egui's own fonts have no ideographs. The font patch on
++`trae/i18n-font` (Noto Sans SC as the last fallback in every family, `crates/csm-ui/assets/fonts/`)
++is what makes the characters draw. Its `ui_glyphs.rs` test (`cjk_text_has_a_glyph_in_the_bundled_fonts`)
++is the guard, and it passes once that patch is merged. Without the patch, Chinese text draws as
++tofu; the tables do not change that.
++
++## Covered in phase 1
++
++- **Status words** everywhere they are drawn: sidebar row and second line, pane header, palette,
++  inspector, inbox, the running detail line ("运行于 ...").
++- **Sidebar and groups**: section header, Needs-you inbox (title, Next, empty line, Unseen),
++  sort and group-view tooltips, rail tab tooltips, New group / rename in place, Ungrouped,
++  the empty states of every group view, the peek buttons.
++- **Board**: the six column titles and each column's empty line, "N more done".
++- **New session dialog** (also used to edit one): title, Where (This PC / SSH / WSL), folder
++  field and hints, Recent folders / Folders, create-the-folder row, Command / Other…, the
++  per-session command row, Group, Start / Save / Start and keep open and their tooltips, the
++  footer key hints.
++- **Settings page labels**: the page title, the nine section names, Close, the loading line,
++  and the language row.
++- **Common empty states and hints**: those above, plus "Empty. Drag a session here.".
++
++## Not covered yet (phase 2 TODO)
++
++Left English on purpose, not by accident:
++
++- Every setting row's label, hint and button (Settings › General, Appearance, Terminal, Keyboard,
++  MCP, Remote, Usage, About, Add-ons). The section names are translated; the rows are not.
++- Menus and context menus: a session's `⋯` menu, group menu, sort menu, layout menu, tab and title
++  bar menus, the tray menu.
++- The command palette's titles, summaries and tool descriptions (the engine's `ToolSpec` titles are
++  user-visible and shared with `csm`/MCP).
++- Inspector tabs and their content (Notes, Runs, Git, Session, Usage, Docs).
++- Panes: pane header menus, restore rail, shutdown board, broadcast, warns and dialogs
++  (restart/sleep/close confirmations), search panel, recent menu.
++- Startup, quit and crash screens; notifications and toasts; the first-run WPF import card.
++- Remote access screens, add-on screens (including the screens add-ons themselves draw).
++- The About page, changelog, update banner.
++- Terminal content is never translated (it is the program's output).
++- Windows locale detection: only `LC_ALL`/`LC_MESSAGES`/`LANG` are read, and Windows does not set
++  them, so a Chinese Windows needs the person's choice (or `LANG`) until the host passes the OS UI
++  language.
++- The host hook that calls `i18n::startup_language()` at start (`apps/codeshell`), and with it the
++  "a Chinese system starts in Chinese" default. The resolution logic and its tests are in place;
++  only the call is missing, because `apps/*` is outside this phase's file scope.
++- Accessibility names that tests or assistive tools match stay English (`widget_info`).
++
++## Verifying
++
++- `cargo test -p csm-ui i18n` runs the table tests: equal key sets, sorted and unique, no empty
++  value, fallback, slot filling.
++- `cargo test -p csm-core language` runs the code/locale/resolve tests.
++- `cargo test --workspace` for the rest; UI tests run in English because the language defaults to
++  English in a test process. Their screenshot tests are therefore unchanged.
++- `cargo test -p csm-ui --test ui_glyphs` after the font patch: the CJK assertion must pass.

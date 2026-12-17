@@ -22,6 +22,7 @@ use egui::{Align2, CornerRadius, CursorIcon, Id, Rect, Sense, Stroke, StrokeKind
 use serde_json::json;
 
 use crate::app::{Action, ConfirmState, Menu};
+use crate::i18n::{tf, tr};
 use crate::icons;
 use crate::model::{Scope, SessionView, Status, UiModel};
 use crate::theme::{self, Tokens, alpha, icon, radius, semibold, size, space, text};
@@ -44,12 +45,12 @@ impl Column {
 
     pub fn label(self) -> &'static str {
         match self {
-            Column::Backlog => "Backlog",
-            Column::Working => "Working",
-            Column::NeedsYou => "Needs you",
-            Column::Review => "Review",
-            Column::Idle => "Idle",
-            Column::Done => "Done",
+            Column::Backlog => tr("board.backlog"),
+            Column::Working => tr("board.working"),
+            Column::NeedsYou => tr("board.needs_you"),
+            Column::Review => tr("board.review"),
+            Column::Idle => tr("board.idle"),
+            Column::Done => tr("board.done"),
         }
     }
 }
@@ -354,16 +355,16 @@ fn column(
                 asleep_row(ui, w, &p.asleep, scope, actions);
             }
             if c == Column::Done && p.done_more > 0 {
-                ui.label(egui::RichText::new(format!("{} more done", p.done_more)).font(theme::regular(text::CAPTION)).color(t.faint));
+                ui.label(egui::RichText::new(tf("board.more_done", &[&p.done_more.to_string()])).font(theme::regular(text::CAPTION)).color(t.faint));
             }
             if cards.is_empty() && !(c == Column::Idle && !p.asleep.is_empty()) {
                 let hint = match c {
-                    Column::Backlog => "No tasks. + adds one.",
-                    Column::Working => "Nothing running.",
-                    Column::NeedsYou => "Nobody waits for you.",
-                    Column::Review => "Nothing to review.",
-                    Column::Idle => "No idle sessions.",
-                    Column::Done => "Nothing done yet.",
+                    Column::Backlog => tr("board.empty_backlog"),
+                    Column::Working => tr("board.empty_running"),
+                    Column::NeedsYou => tr("board.empty_needs_you"),
+                    Column::Review => tr("board.empty_review"),
+                    Column::Idle => tr("board.empty_idle"),
+                    Column::Done => tr("board.empty_done"),
                 };
                 ui.add_space(space::SM);
                 ui.vertical_centered(|ui| ui.label(egui::RichText::new(hint).font(theme::regular(text::CAPTION)).color(t.faint)));

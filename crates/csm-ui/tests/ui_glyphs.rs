@@ -123,10 +123,15 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 /// Source that is not UI text: the terminal draws with its own font chain (and its tests hold
 /// arbitrary PTY output), and `#[cfg(test)]` blocks hold fixtures. Unit tests start at the
 /// first `#[cfg(test)]` by this crate's convention (they sit at the end of a file).
+///
+/// `i18n.rs` is left out too: its `zh-CN` table is Chinese by design, so this test (which checks
+/// the Latin/symbol font chain) would flag every ideograph until the bundled Noto Sans SC lands.
+/// That font's own `cjk_text_has_a_glyph_in_the_bundled_fonts` is the guard for it; see
+/// `docs/i18n.md`.
 fn ui_source(path: &Path, text: &str) -> Option<String> {
     let rel = path.to_string_lossy().replace('\\', "/");
     // The demo's Claude transcripts are terminal output too (drawn by the terminal's font chain).
-    if rel.contains("/src/terminal/") || rel.ends_with("/src/demo/transcripts.rs") {
+    if rel.contains("/src/terminal/") || rel.ends_with("/src/demo/transcripts.rs") || rel.ends_with("/src/i18n.rs") {
         return None;
     }
     Some(match text.find("#[cfg(test)]") {
