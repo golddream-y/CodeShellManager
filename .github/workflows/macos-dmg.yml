@@ -1,0 +1,154 @@
+name: macOS dmg (fork, unsigned)
+
+# FORK-ONLY convenience, not for upstream: builds a branch into an unsigned, universal
+# CodeShellManager.app inside a .dmg and uploads the dmg as a workflow artifact. No tag, no
+# release, no version bump, no Developer ID signature and no notarization: nothing produced here
+# is publishable, it is for trying the app on your own Mac. The real macOS path is the `macos` and
+# `macos-sign` jobs of release-v2-unix.yml; both are described in docs/build-macos-dmg-fork.md.
+#
+# Triggers:
+#   - push to develop that touches this file: the commit that adds or changes the workflow builds
+#     itself, so no click is needed.
+#   - workflow_dispatch, on any branch: "Run workflow", or
+#     `gh workflow run macos-dmg.yml --ref develop`. GitHub lists the workflow (and the button)
+#     only while this file is on the repository's default branch.
+on:
+  workflow_dispatch:
+  push:
+    branches: [develop]
+    paths: ['.github/workflows/macos-dmg.yml']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Matches LSMinimumSystemVersion in installer/macos/Info.plist.
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
+
+jobs:
+  dmg:
+    name: universal .app in a dmg (unsigned)
+    runs-on: macos-latest
+    env:
+      BUILD: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.97"
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      # Cargo.toml is left alone (a version bump is a release decision): the workspace version
+      # names the build and a -dev.<run> suffix keeps two runs apart.
+      - name: Version
+        id: ver
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n 1)"
+          [ -n "$version" ] || { echo "::error::no workspace version line in Cargo.toml"; exit 1; }
+          base="${version%%-*}"
+          echo "semver=${base}-dev.${BUILD}" >> "$GITHUB_OUTPUT"
+          echo "base=${base}" >> "$GITHUB_OUTPUT"
+          echo "Building ${GITHUB_REF_NAME} (${GITHUB_SHA}) as ${base}-dev.${BUILD}"
+
+      - name: Build (arm64 and x86_64)
+        run: |
+          cargo build --release --target aarch64-apple-darwin -p codeshell -p csm-cli -p csm-session-summary -p csm-review
+          cargo build --release --target x86_64-apple-darwin  -p codeshell -p csm-cli -p csm-session-summary -p csm-review
+
+      # CodeShellManager.app/Contents/
+      #   Info.plist
+      #   MacOS/      codeshell (CFBundleExecutable), csm, csm-review, csm-session-summary
+      #   Resources/  AppIcon.icns, samples/addons/* (data files may not sit in MacOS/: codesign
+      #               would treat them as code; the app looks in ../Resources too)
+      # The same bundle the release workflow makes, from installer/macos/Info.plist.
+      - name: App bundle
+        shell: bash
+        env:
+          SEMVER: ${{ steps.ver.outputs.semver }}
+          BASE: ${{ steps.ver.outputs.base }}
+        run: |
+          set -euo pipefail
+          app="stage/CodeShellManager.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" dist
+          for f in codeshell csm csm-session-summary csm-review; do
+            lipo -create -output "$app/Contents/MacOS/$f" \
+              "target/aarch64-apple-darwin/release/$f" "target/x86_64-apple-darwin/release/$f"
+            archs="$(lipo -archs "$app/Contents/MacOS/$f")"
+            echo "$f: $archs"
+            [[ "$archs" == *arm64* && "$archs" == *x86_64* ]] || { echo "::error::$f is not universal"; exit 1; }
+          done
+          for d in samples/addons/*/; do
+            s="$(basename "$d")"
+            mkdir -p "$app/Contents/Resources/samples/addons/$s"
+            cp "samples/addons/$s/addon.toml" "$app/Contents/Resources/samples/addons/$s/"
+            if [ -d "samples/addons/$s/fonts" ]; then cp -R "samples/addons/$s/fonts" "$app/Contents/Resources/samples/addons/$s/fonts"; fi
+          done
+
+          # Every slot of the .icns at its own size, 16 to 1024 px, from the .ico and the same
+          # drawing (scripts/app-icons.py).
+          python3 -I scripts/app-icons.py apps/codeshell/assets/codeshell.ico stage/icons
+          set_dir=stage/AppIcon.iconset
+          mkdir -p "$set_dir"
+          for spec in 16:icon_16x16 32:icon_16x16@2x 32:icon_32x32 64:icon_32x32@2x 128:icon_128x128 256:icon_128x128@2x 256:icon_256x256 512:icon_256x256@2x 512:icon_512x512 1024:icon_512x512@2x; do
+            cp "stage/icons/${spec%%:*}.png" "$set_dir/${spec#*:}.png"
+          done
+          iconutil -c icns "$set_dir" -o "$app/Contents/Resources/AppIcon.icns"
+
+          sed -e "s/@SHORT_VERSION@/${BASE}/" -e "s/@BUILD@/${BUILD}/" -e "s/@SEMVER@/${SEMVER}/" \
+            installer/macos/Info.plist > "$app/Contents/Info.plist"
+          plutil -lint "$app/Contents/Info.plist"
+          printf 'APPL????' > "$app/Contents/PkgInfo"
+
+          "$app/Contents/MacOS/csm" --help > /dev/null || echo "::warning::csm --help exited non-zero"
+
+      # Ad hoc signature: the whole bundle, so its seal covers Info.plist and Resources (arm64
+      # Macs refuse to launch an arm64 binary with no signature at all). hdiutil and codesign ship
+      # with macOS; no create-dmg, no Developer ID, nothing to notarize.
+      - name: Ad-hoc sign and disk image
+        shell: bash
+        env:
+          SEMVER: ${{ steps.ver.outputs.semver }}
+        run: |
+          set -euo pipefail
+          app="stage/CodeShellManager.app"
+          for f in csm csm-session-summary csm-review codeshell; do codesign --force --sign - "$app/Contents/MacOS/$f"; done
+          codesign --force --sign - "$app"
+          codesign --verify --strict --verbose=2 "$app"
+          mkdir -p stage/dmg
+          cp -R "$app" stage/dmg/
+          ln -s /Applications stage/dmg/Applications
+          dmg="dist/CodeShellManager-${SEMVER}-macos-universal-unsigned.dmg"
+          hdiutil create -volname "CodeShellManager" -srcfolder stage/dmg -ov -format UDZO "$dmg"
+          shasum -a 256 "$dmg" | tee "dist/SHA256SUMS-macos.txt"
+
+      - name: Upload the dmg
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: codeshellmanager-${{ steps.ver.outputs.semver }}-macos-unsigned-dmg
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: How to open it
+        shell: bash
+        env:
+          SEMVER: ${{ steps.ver.outputs.semver }}
+        run: |
+          {
+            echo "### Unsigned dmg: CodeShellManager-${SEMVER}-macos-universal-unsigned.dmg"
+            echo
+            echo "Download the artifact on the Mac, open the dmg, drag CodeShellManager to Applications."
+            echo "It is ad-hoc signed and not notarized: Gatekeeper blocks the first launch of a"
+            echo "downloaded copy. Open it once via System Settings > Privacy & Security > Open Anyway,"
+            echo "or clear the quarantine flag:"
+            echo
+            echo '```'
+            echo 'xattr -dr com.apple.quarantine /Applications/CodeShellManager.app'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
