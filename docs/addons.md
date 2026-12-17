@@ -1156,11 +1156,12 @@ Claude Code token and API-equivalent cost accounting from Claude's own transcrip
 
 ## Samples that ship with the app
 
-`samples/addons/` holds eight add-ons, staged by the release workflow into
+`samples/addons/` holds nine add-ons, staged by the release workflow into
 `<install dir>\samples\addons\` (MSI and portable zip alike):
 
 | id | kind | what |
 |---|---|---|
+| `codebuddy-cli` | pack | profiles `agent` (`codebuddy`) and `continue` (`codebuddy --continue`), status rules (draft, 待实测), `/clear` `/compact` `/context` `/cost` `/init` `/model` `/permissions` `/resume` `/status` `/todos` `/code-review` `/security-review`, palette commands to start either |
 | `codex-cli` | pack | profiles `agent` (`codex`) and `resume-last` (`codex resume --last`), status rules, `/review` `/diff` `/compact`, palette commands to start either |
 | `copilot-cli` | pack | profiles `agent` (`copilot`), `continue` (`copilot --continue`) and `allow-all-tools` (`copilot --allow-all-tools`, risky), status rules, `/model` `/clear` `/compact` `/usage` `/session` `/share` and more, palette commands to start each |
 | `gemini-cli` | pack | profiles `agent` (`gemini`) and `resume-latest` (`gemini --resume`), status rules, `/compress` `/stats` `/memory`, palette commands to start either |
@@ -1174,10 +1175,15 @@ The MSI installs per machine and add-ons live per user, so nothing is enabled or
 time. **Settings > Add-ons > Install samples** (`addon_install_samples`) copies each sample folder
 that is not already in the add-ons folder; an existing folder (yours, edited, enabled) is never
 touched. They appear **disabled**; **Enable...** shows what each adds and asks, as for any add-on.
-The profile resume is `re-run`: CSM does not know Codex's, Copilot's, Gemini's or OpenCode's session ids, so restore
-starts a new conversation and the `resume-*` and `continue` profiles continue the last one. The status rules match
-the TUIs' wording as last seen and may need adjusting after a release of either tool (see the
-comments in each file). `crates/csm-core/tests/sample_packs.rs` parses all of them with no problems.
+The profile resume is `re-run`: CSM does not know Codex's, Copilot's, Gemini's, OpenCode's or
+CodeBuddy's session ids, so restore starts a new conversation and the `resume-*` and `continue`
+profiles continue the last one. The status rules match the TUIs' wording as last seen and may need
+adjusting after a release of either tool (see the comments in each file). The `codebuddy-cli`
+status rules are a draft marked 待实测: the approval patterns use the confirmation labels found in
+CodeBuddy 2.191.3 and the workspace-trust box seen in a real run, but a plain wait showed no working
+text on screen (so its working rule is the least certain) and its idle rule depends on the optional
+`? for shortcuts` footer hint. `crates/csm-core/tests/sample_packs.rs` parses every sample pack; run
+it after editing a manifest.
 
 ## Limits
 

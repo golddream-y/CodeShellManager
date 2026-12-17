@@ -1,0 +1,121 @@
+# Sample add-on: Tencent CodeBuddy Code CLI (the `codebuddy` program).
+#
+# Shipped with CodeShellManager under <install dir>\samples\addons\. Settings > Add-ons >
+# "Install samples" copies it into your add-ons folder; it stays off until you Enable it.
+# Needs `codebuddy` on PATH (npm i -g @tencent-ai/codebuddy-code, or
+# brew install Tencent-CodeBuddy/tap/codebuddy-code). See docs/addons.md.
+#
+# Verified against `codebuddy --help` (CodeBuddy Code 2.191.3): the program is `codebuddy` (the
+# package also installs `codebuddy-code` and `cbc`), `-c/--continue` continues the most recent
+# session, and `-r/--resume [sessionId]` resumes one (no id opens a picker). Restore of a profile
+# session starts `codebuddy` again (a new session); the "continue" profile continues the last one.
+# CodeShellManager does not know CodeBuddy's session ids, so a {session_id} resume template would
+# not help here.
+#
+# STATUS RULES: DRAFT, 待实测 (not yet verified against live output). They come from the CodeBuddy
+# 2.191.3 TUI strings and one real first-run capture, not from a finished turn of each state. The
+# approval rule uses the exact labels of the tool confirmation panel ("Do you want to proceed?",
+# "1. Yes", "2. Yes, and don't ask again for session", "3. No, and tell CodeBuddy what to do
+# differently") and of the workspace-trust box ("Do you trust the files in this folder?"), which
+# was captured. The idle rule uses the footer hint "? for shortcuts" (drawn only with an empty
+# input, the default permission mode and the shortcuts status-line segment); if that hint is
+# disabled, no idle rule matches and the app's usual rules decide. The working rule is the weakest:
+# a plain wait in our capture showed no screen text at all (the spinner ran in the terminal title),
+# so it only matches the "esc to interrupt" and MCP-start lines that CodeBuddy draws in some
+# contexts. Check it in a real session and adjust here if a status stops tracking.
+# Rules match against the last 12 non-empty screen lines; the first matching rule wins.
+# Patterns are TOML literal strings ('...'), so a backslash is a regex backslash.
+
+[addon]
+id = "codebuddy-cli"
+name = "CodeBuddy CLI"
+version = "0.1.0"
+description = "Launch profiles for Tencent's CodeBuddy Code CLI, with status detection for approvals, work and idle."
+api = 1
+kind = "pack"
+author = "CodeShellManager samples"
+homepage = "https://www.codebuddy.ai/cli"
+
+# A new CodeBuddy session in the session's folder.
+[[profile]]
+name = "agent"
+argv = ["codebuddy"]
+resume = "re-run"
+status = [
+  { match = '(?i)do you want to (proceed|create|make this edit|multi edit|allow)|do you trust the files in this folder|yes, and don\.t ask again|no, and tell codebuddy what to do differently', status = "needs_you_approval" },
+  { match = '(?i)esc to interrupt|starting mcp servers?|booting mcp server', status = "working" },
+  { match = '(?i)\? for shortcuts', status = "idle" },
+]
+
+# Continue the most recent CodeBuddy session (`codebuddy --continue`, short `-c`).
+[[profile]]
+name = "continue"
+argv = ["codebuddy", "--continue"]
+resume = "re-run"
+status = [
+  { match = '(?i)do you want to (proceed|create|make this edit|multi edit|allow)|do you trust the files in this folder|yes, and don\.t ask again|no, and tell codebuddy what to do differently', status = "needs_you_approval" },
+  { match = '(?i)esc to interrupt|starting mcp servers?|booting mcp server', status = "working" },
+  { match = '(?i)\? for shortcuts', status = "idle" },
+]
+
+# CodeBuddy slash commands (added to the slash menu only when you do not already have them).
+[[slash]]
+command = "/clear"
+description = "Clear the terminal display and start a new conversation"
+
+[[slash]]
+command = "/compact"
+description = "Compress the current context to free space"
+
+[[slash]]
+command = "/context"
+description = "Show the context token distribution"
+
+[[slash]]
+command = "/cost"
+description = "Show session cost and token usage"
+
+[[slash]]
+command = "/init"
+description = "Create a CODEBUDDY.md or AGENTS.md for this project"
+
+[[slash]]
+command = "/model"
+description = "Switch or view the main model"
+
+[[slash]]
+command = "/permissions"
+description = "Manage tool permissions and workspace access"
+
+[[slash]]
+command = "/resume"
+description = "Resume a previous session"
+
+[[slash]]
+command = "/status"
+description = "Show the current repository and session status"
+
+[[slash]]
+command = "/todos"
+description = "Show the to-do list for this session"
+
+[[slash]]
+command = "/code-review"
+description = "Review the current diff for correctness and quality issues"
+
+[[slash]]
+command = "/security-review"
+description = "Run a security review of the current branch"
+
+# Palette commands: each calls an existing tool with fixed parameters.
+[[command]]
+id = "new"
+title = "New CodeBuddy session"
+tool = "session_new"
+params = { profile = "codebuddy-cli.agent", name = "CodeBuddy" }
+
+[[command]]
+id = "continue"
+title = "Continue the last CodeBuddy session"
+tool = "session_new"
+params = { profile = "codebuddy-cli.continue", name = "CodeBuddy (continued)" }
