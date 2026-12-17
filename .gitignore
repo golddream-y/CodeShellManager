@@ -8,3 +8,9 @@
 .vs/
 .claude/*
 !.claude/skills/
+
+# fork-only agent scaffold (never upstream): local instruction layer, superpowers runtime, worktrees
+/AGENTS.local.md
+/CLAUDE.local.md
+/.superpowers/
+/.worktrees/
