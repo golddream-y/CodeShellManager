@@ -30,6 +30,7 @@ use csm_term::input::AppAuthored;
 use csm_term::{GridSize, Terminal};
 
 use crate::backend::{Backend, Call, Notice, ToolPort};
+use crate::i18n::{tf, tr};
 use crate::model::*;
 use crate::terminal::{SourceState, TerminalSource, lock};
 use crate::theme::ThemeKind;
@@ -650,11 +651,11 @@ fn session_from_engine(s: &csm_engine::SessionView) -> SessionView {
     };
     let exited = s.status == EngineStatus::Exited;
     let started = match (s.asleep, s.backend, exited) {
-        (true, _, _) => "Asleep: the process is stopped; it starts again when woken".to_string(),
-        (_, _, true) => "The process ended; restart or close the session".to_string(),
-        (_, Some(b), _) if s.is_claude => format!("Running on the {b} · resumes its conversation on restart"),
-        (_, Some(b), _) => format!("Running on the {b}"),
-        (_, None, _) => "Starting".to_string(),
+        (true, _, _) => tr("detail.asleep").to_string(),
+        (_, _, true) => tr("detail.exited").to_string(),
+        (_, Some(b), _) if s.is_claude => tf("detail.running_on_claude", &[b]),
+        (_, Some(b), _) => tf("detail.running_on", &[b]),
+        (_, None, _) => tr("detail.starting").to_string(),
     };
     SessionView {
         id: s.id.clone(),

@@ -7,10 +7,12 @@ use egui::{Align2, CornerRadius, Id, Rect, Sense, Stroke, Ui, UiBuilder, Vec2, p
 use serde_json::{Value, json};
 
 use crate::app::{Action, CsmApp, SettingsSection};
+use crate::i18n::tr;
 use crate::icons;
 use crate::model::GroupMode;
 use crate::theme::{self, Tokens, icon, radius, semibold, size, space, text};
 use crate::widgets::{self, ButtonKind};
+use csm_core::models::Language;
 use csm_core::terminal_font::{BUILTIN_LABEL, FamilyChoice, family_choice};
 
 fn set(key: &str, value: Value) -> Action {
@@ -27,7 +29,7 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     ui.painter().rect_filled(nav, 0.0, t.mantle);
     ui.painter().vline(nav.max.x - size::HAIRLINE / 2.0, nav.y_range(), Stroke::new(size::HAIRLINE, t.surface0));
     let head_y = nav.min.y + space::LG + space::SM;
-    ui.painter().text(pos2(nav.min.x + space::LG, head_y), Align2::LEFT_CENTER, "Settings", semibold(text::TITLE), t.fg);
+    ui.painter().text(pos2(nav.min.x + space::LG, head_y), Align2::LEFT_CENTER, tr("settings.title"), semibold(text::TITLE), t.fg);
     let mut y = head_y + space::XL;
     for sec in SettingsSection::ALL {
         let r = Rect::from_min_size(pos2(nav.min.x + space::SM, y), vec2(nav.width() - space::LG, size::CONTROL + space::XS));
@@ -42,7 +44,7 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         ui.painter().text(
             pos2(ir.max.x + space::SM, r.center().y),
             Align2::LEFT_CENTER,
-            sec.label(),
+            sec.display(),
             theme::medium(text::BODY),
             if on { t.fg } else { t.fg2 },
         );
@@ -59,7 +61,7 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     }
     let close = Rect::from_min_size(pos2(nav.min.x + space::SM, nav.max.y - size::CONTROL - space::MD), vec2(nav.width() - space::LG, size::CONTROL));
     if ui
-        .scope_builder(UiBuilder::new().max_rect(close), |ui| widgets::button(ui, ButtonKind::Ghost, Some("x"), "Close settings", Some("Esc")))
+        .scope_builder(UiBuilder::new().max_rect(close), |ui| widgets::button(ui, ButtonKind::Ghost, Some("x"), tr("settings.close"), Some("Esc")))
         .inner
         .clicked()
     {
@@ -74,10 +76,10 @@ pub fn show(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         egui::ScrollArea::vertical().id_salt("settings-body").auto_shrink([false, false]).show(ui, |ui| {
             ui.set_width(col_w - space::SM);
             ui.spacing_mut().item_spacing.y = space::SM;
-            ui.label(egui::RichText::new(app.ui.settings.section.label()).font(semibold(text::TITLE)).color(t.fg));
+            ui.label(egui::RichText::new(app.ui.settings.section.display()).font(semibold(text::TITLE)).color(t.fg));
             ui.add_space(space::XS);
             if app.ui.settings.values.is_empty() {
-                ui.label(egui::RichText::new("Loading the settings…").font(theme::regular(text::BODY)).color(t.muted));
+                ui.label(egui::RichText::new(tr("settings.loading")).font(theme::regular(text::BODY)).color(t.muted));
                 return;
             }
             match app.ui.settings.section {
@@ -374,7 +376,7 @@ fn close_action(ui: &mut Ui, app: &CsmApp, actions: &mut Vec<Action>) {
             ];
             let labels = choices.map(|(_, _, l)| l);
             let sel = choices.iter().position(|(a, _, _)| *a == app.prefs.close_action);
-            if let Some(i) = widgets::segmented(ui, "When I close the window", &labels, sel)
+            if let Some(i) = widgets::segmented(ui, "When I close the window", "When I close the window", &labels, sel)
                 && let Some((_, id, _)) = choices.get(i)
             {
                 actions.push(set("CloseAction", json!(id)));
@@ -447,21 +449,50 @@ fn storage(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     });
 }
 
+/// Settings › Appearance › Language: the UI's language (`Language`). "System default" writes
+/// `null` (follow the system locale; English unless the host applies one) and switches to that
+/// locale at once, as do the other two with their code. The switch is immediate, then
+/// `settings_set` persists it; a failed save leaves the app drawing in the picked language until
+/// the next start.
+fn language(ui: &mut Ui, app: &CsmApp, actions: &mut Vec<Action>) {
+    section(ui, tr("settings.language"));
+    let names = [tr("settings.language_follow"), Language::En.name(), Language::ZhCn.name()];
+    let selected = match app.prefs.language {
+        None => Some(0),
+        Some(Language::En) => Some(1),
+        Some(Language::ZhCn) => Some(2),
+    };
+    if let Some(i) = widgets::segmented(ui, "settings-language", tr("settings.language"), &names, selected) {
+        let (value, shown) = match i {
+            1 => (json!("en"), Language::En),
+            2 => (json!("zh-CN"), Language::ZhCn),
+            _ => (Value::Null, crate::i18n::startup_language()),
+        };
+        crate::i18n::set_language(shown);
+        actions.push(set("Language", value));
+    }
+    caption(ui, tr("settings.language_hint"));
+}
+
 fn appearance(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
-    section(ui, "Theme");
+    language(ui, app, actions);
+    section(ui, tr("settings.theme"));
     let cur = app.ui.settings.str("Theme").unwrap_or("dark").to_ascii_lowercase();
-    let options = ["Dark", "Light", "System"];
+    let options = [tr("settings.theme.dark"), tr("settings.theme.light"), tr("settings.theme.system")];
     let ids = ["dark", "light", "system"];
     let sel = ids.iter().position(|i| *i == cur || (cur == "mocha" && *i == "dark") || (cur == "latte" && *i == "light"));
-    if let Some(i) = widgets::segmented(ui, "Theme", &options, sel)
+    if let Some(i) = widgets::segmented(ui, "Theme", "Theme", &options, sel)
         && let Some(id) = ids.get(i)
     {
         actions.push(Action::Tool("theme_set", json!({"mode": id})));
     }
-    caption(ui, "System follows the light or dark setting of your desktop. Dark mode draws the dark theme below, light mode the light one.");
+    caption(ui, tr("settings.theme_system_hint"));
     let themes = theme::registry(&app.model.addons);
-    for (kind, title, key) in [(theme::ThemeKind::Mocha, "Dark theme", "dark"), (theme::ThemeKind::Latte, "Light theme", "light")] {
-        section(ui, title);
+    for (kind, title, slot_key, key) in [
+        (theme::ThemeKind::Mocha, "Dark theme", "settings.dark_theme", "dark"),
+        (theme::ThemeKind::Latte, "Light theme", "settings.light_theme", "light"),
+    ] {
+        section(ui, tr(slot_key));
         let chosen = if kind == theme::ThemeKind::Mocha { app.prefs.theme_dark.clone() } else { app.prefs.theme_light.clone() };
         let (_, fallback) = app.theme_palette(kind);
         let drawn = if fallback.is_some() { kind.base().builtin_id().to_owned() } else { chosen };
@@ -474,7 +505,7 @@ fn appearance(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
             caption(ui, &why);
         }
     }
-    caption(ui, "Add-on packs can add themes (docs/addons.md, Themes). The Themes sample in Settings › Add-ons has Catppuccin Frappé and Macchiato and a high-contrast dark theme.");
+    caption(ui, tr("settings.themes_addon_hint"));
     section(ui, "Interface");
     let zoom = csm_core::models::UI_ZOOM_RANGE;
     number_setting(ui, app, "UiZoomPercent", "Interface size", i64::from(*zoom.start())..=i64::from(*zoom.end()), "%", actions);
@@ -642,7 +673,7 @@ fn slashed_zero(ui: &mut Ui, app: &CsmApp, actions: &mut Vec<Action>) {
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("Slashed zero").font(theme::regular(text::BODY)).color(t.fg));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if let Some(i) = widgets::segmented(ui, "Slashed zero", &["Automatic", "On", "Off"], sel)
+            if let Some(i) = widgets::segmented(ui, "Slashed zero", "Slashed zero", &["Automatic", "On", "Off"], sel)
                 && Some(i) != sel
                 && let Some(v) = values.get(i)
             {
@@ -662,7 +693,7 @@ fn groups(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
         GroupMode::Headers => 1,
         GroupMode::Flat => 2,
     };
-    if let Some(i) = widgets::segmented(ui, "Group view", &options, Some(sel))
+    if let Some(i) = widgets::segmented(ui, "Group view", "Group view", &options, Some(sel))
         && i != sel
     {
         let v = ["rail", "headers", "flat"].get(i).copied().unwrap_or("rail");
