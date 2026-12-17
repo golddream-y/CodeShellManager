@@ -179,6 +179,28 @@ fn every_symbol_in_the_ui_text_has_a_glyph_in_the_bundled_fonts() {
 }
 
 #[test]
+fn cjk_text_has_a_glyph_in_the_bundled_fonts() {
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    theme::apply(&ctx, ThemeKind::Mocha);
+    // Fonts set now are in use from the next frame.
+    for _ in 0..2 {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+        out.textures_delta.clear();
+    }
+    // Ideographs and the full-width punctuation Chinese UI text uses: Figtree and egui's own
+    // fonts have none of them, so they come from the bundled Noto Sans SC at the end of the chain.
+    let sample = "中文汉字你好世界，。！？：（）【】「」";
+    let families = [theme::regular(12.0), theme::medium(12.0), theme::semibold(12.0), theme::mono(12.0)];
+    let missing: Vec<String> = sample
+        .chars()
+        .filter(|ch| !families.iter().all(|font| ctx.fonts_mut(|fonts| fonts.has_glyph(font, *ch))))
+        .map(|ch| format!("U+{:04X} {ch}", u32::from(ch)))
+        .collect();
+    assert!(missing.is_empty(), "the UI's CJK text has no glyph in the bundled fonts (it draws as tofu): {}", missing.join(", "));
+}
+
+#[test]
 fn the_lexer_finds_literals_and_skips_comments() {
     let src = "// ▸ not this\nlet a = \"⎇ yes\"; /* ▾ no */ let b = '●'; fn f<'a>(x: &'a str) {}\nlet r = r#\"→\"#;";
     let got: Vec<char> = literal_chars(src).into_iter().map(|(c, _)| c).collect();
