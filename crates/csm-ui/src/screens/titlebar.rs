@@ -257,15 +257,15 @@ fn window_controls(ui: &mut Ui, bar: Rect, bar_fg: Color32) -> f32 {
     let t = Tokens::get(ui.ctx());
     let maximized = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
     let w = size::CAPTION_BUTTON_W;
-    let (max_icon, max_label, max_name) =
-        if maximized { ("unmax", tr("window.restore"), "Restore") } else { ("max", tr("window.maximize"), "Maximize") };
+    let (max_icon, max_label) =
+        if maximized { ("unmax", tr("window.restore")) } else { ("max", tr("window.maximize")) };
     let buttons = [
-        ("close", "x", tr("window.close"), "Close", ViewportCommand::Close),
-        ("max", max_icon, max_label, max_name, ViewportCommand::Maximized(!maximized)),
-        ("min", "min", tr("window.minimize"), "Minimize", ViewportCommand::Minimized(true)),
+        ("close", "x", tr("window.close"), ViewportCommand::Close),
+        ("max", max_icon, max_label, ViewportCommand::Maximized(!maximized)),
+        ("min", "min", tr("window.minimize"), ViewportCommand::Minimized(true)),
     ];
     let mut x = bar.max.x;
-    for (id, icon_name, label, name, command) in buttons {
+    for (id, icon_name, label, command) in buttons {
         x -= w;
         // Above the bar's hairline, so the line runs on under the buttons.
         let r = Rect::from_min_max(pos2(x, bar.min.y), pos2(x + w, bar.max.y - size::HAIRLINE));
@@ -290,7 +290,7 @@ fn window_controls(ui: &mut Ui, bar: Rect, bar_fg: Color32) -> f32 {
             ui.painter().rect_filled(r, 0.0, bg);
             icons::paint(ui, r, icon_name, icon::SM, if bar_fg == t.fg { fg } else { bar_fg });
         }
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
         if resp.on_hover_text(label).clicked() {
             ui.ctx().send_viewport_cmd(command);
         }
