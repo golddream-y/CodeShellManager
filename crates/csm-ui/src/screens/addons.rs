@@ -191,7 +191,7 @@ fn process_label(s: csm_engine::RunState) -> &'static str {
 }
 
 fn kind_label(kind: &str) -> &str {
-    if kind == "builtin" { "built in" } else { kind }
+    if kind == "builtin" { crate::i18n::tr("theme.builtin") } else { kind }
 }
 
 fn state_label(s: AddonState) -> &'static str {

@@ -470,6 +470,18 @@ impl LayoutMode {
         }
     }
 
+    /// The name as drawn (translated); [`Self::label`] stays the English identity.
+    pub fn display(self) -> &'static str {
+        match self {
+            LayoutMode::Focus => tr("layout.focus"),
+            LayoutMode::Side => tr("layout.side"),
+            LayoutMode::Overview => tr("layout.overview"),
+            LayoutMode::Grid => tr("layout.grid"),
+            LayoutMode::Free => tr("layout.free"),
+            LayoutMode::Board => tr("layout.board"),
+        }
+    }
+
     /// The icon name in the mock-up's set.
     pub fn icon(self) -> &'static str {
         self.id()
@@ -889,6 +901,18 @@ impl InspectorTab {
             InspectorTab::Session => "Session",
             InspectorTab::Usage => "Usage",
             InspectorTab::Docs => "Docs",
+        }
+    }
+
+    /// The tab's name as drawn (translated); [`Self::label`] stays the English identity.
+    pub fn display(self) -> &'static str {
+        match self {
+            InspectorTab::Notes => tr("inspector.tab.notes"),
+            InspectorTab::Runs => tr("inspector.tab.runs"),
+            InspectorTab::Git => tr("inspector.tab.git"),
+            InspectorTab::Session => tr("inspector.tab.session"),
+            InspectorTab::Usage => tr("inspector.tab.usage"),
+            InspectorTab::Docs => tr("inspector.tab.docs"),
         }
     }
 
