@@ -263,6 +263,8 @@ pub(crate) fn tick(ctx: &mut Ctx<'_>) {
     for id in unruled {
         if let Some(rt) = ctx.state.rt.sessions.get_mut(&id) {
             rt.addon_seen = None;
+            rt.addon_screen = None;
+            rt.addon_done_acked = None;
             if rt.addon_status.take().is_some() {
                 ctx.state.rt.dirty = true;
             }
@@ -336,6 +338,16 @@ pub(crate) struct AddonRead {
     busy: Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// The visible text's identity: the same content hashes the same, so an acknowledged "done" can be
+/// tied to it and a different screen judged afresh. Not a cryptographic hash; only equality
+/// within this process matters.
+fn screen_hash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
+
 /// The one thread that reads screens for profile status rules (it was a thread per read, per
 /// session, every second). It ends when the engine's state, which holds the sender, goes.
 fn start_addon_worker() -> Option<std::sync::mpsc::Sender<AddonRead>> {
@@ -346,18 +358,32 @@ fn start_addon_worker() -> Option<std::sync::mpsc::Sender<AddonRead>> {
             let instance = io.instance;
             let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let text = crate::screen::screen(&mut io.lock_terminal());
-                crate::addons::screen_status(&rules, &text)
+                (crate::addons::screen_status(&rules, &text), screen_hash(&text))
             }));
             busy.store(false, Ordering::Release);
-            let Ok(status) = read else {
+            let Ok((status, screen)) = read else {
                 log::warn!("add-on status: reading the screen of {id} failed");
                 continue;
             };
             engine.post(Box::new(move |ctx: &mut Ctx<'_>| {
-                if let Some(rt) = ctx.state.rt.sessions.get_mut(&id)
-                    && rt.io.instance == instance
-                    && rt.addon_status != status
-                {
+                let Some(rt) = ctx.state.rt.sessions.get_mut(&id).filter(|rt| rt.io.instance == instance) else {
+                    return;
+                };
+                rt.addon_screen = Some(screen);
+                // The person already saw this exact text's "done": the same text is not that again
+                // (the acknowledgement is bound to the content, so a redraw that leaves it
+                // unchanged changes nothing). Any other verdict retires the acknowledgement.
+                let mut status = status;
+                if status == Some(csm_core::addons::ProfileStatus::Done) {
+                    if rt.addon_done_acked == Some(screen) {
+                        status = None;
+                    } else {
+                        rt.addon_done_acked = None;
+                    }
+                } else {
+                    rt.addon_done_acked = None;
+                }
+                if rt.addon_status != status {
                     rt.addon_status = status;
                     ctx.state.rt.dirty = true;
                 }

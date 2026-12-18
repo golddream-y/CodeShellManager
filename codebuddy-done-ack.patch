@@ -1,0 +1,308 @@
+diff --git a/crates/csm-core/tests/sample_packs.rs b/crates/csm-core/tests/sample_packs.rs
+index 80df8c0..f14f9f9 100644
+--- a/crates/csm-core/tests/sample_packs.rs
++++ b/crates/csm-core/tests/sample_packs.rs
+@@ -29,6 +29,27 @@ fn codex_cli_parses_clean_and_its_rules_match() {
+     assert_eq!(st("some plain output"), None);
+ }
+ 
++#[test]
++fn codebuddy_cli_parses_clean_and_its_rules_match() {
++    let p = pack("codebuddy-cli", include_str!("../../../samples/addons/codebuddy-cli/addon.toml"));
++    assert_eq!(p.profiles.len(), 2);
++    assert_eq!(p.profiles[0].argv, vec!["codebuddy"]);
++    assert_eq!(p.profiles[1].argv, vec!["codebuddy", "--continue"]);
++    assert!(p.profiles.iter().all(|x| x.resume == ResumeRule::ReRun && x.status.len() == 5));
++    let rules = &p.profiles[0].status;
++    let st = |screen: &str| match_status(rules, screen);
++    assert_eq!(st("Do you want to proceed?\n 1. Yes\n 2. Yes, and don't ask again for session"), Some(ProfileStatus::NeedsYouApproval));
++    assert_eq!(st("• (12s • esc to interrupt)\n\n› Explain this\n  ? for shortcuts"), Some(ProfileStatus::Working));
++    assert_eq!(st("Which one?\n  Space to select/deselect · Enter to confirm · Esc to disable all"), Some(ProfileStatus::NeedsYouQuestion));
++    assert_eq!(st("Enter to confirm · Esc to cancel"), Some(ProfileStatus::NeedsYouQuestion));
++    // The finished turn's line wins over the idle footer drawn on the same screen: "done" must
++    // come before "idle", or this is Idle and the completion is lost.
++    assert_eq!(st("✔ Worked for 12s\n\n› \n  ? for shortcuts"), Some(ProfileStatus::Done));
++    assert_eq!(st("✔ Worked for 1h 02m 03s"), Some(ProfileStatus::Done));
++    assert_eq!(st("› Write tests for\n  ? for shortcuts"), Some(ProfileStatus::Idle));
++    assert_eq!(st("some plain output"), None);
++}
++
+ #[test]
+ fn gemini_cli_parses_clean_and_its_rules_match() {
+     let p = pack("gemini-cli", include_str!("../../../samples/addons/gemini-cli/addon.toml"));
+diff --git a/crates/csm-engine/src/lifecycle.rs b/crates/csm-engine/src/lifecycle.rs
+index d497f4c..81b7f36 100644
+--- a/crates/csm-engine/src/lifecycle.rs
++++ b/crates/csm-engine/src/lifecycle.rs
+@@ -263,6 +263,8 @@ pub(crate) fn tick(ctx: &mut Ctx<'_>) {
+     for id in unruled {
+         if let Some(rt) = ctx.state.rt.sessions.get_mut(&id) {
+             rt.addon_seen = None;
++            rt.addon_screen = None;
++            rt.addon_done_acked = None;
+             if rt.addon_status.take().is_some() {
+                 ctx.state.rt.dirty = true;
+             }
+@@ -336,6 +338,16 @@ pub(crate) struct AddonRead {
+     busy: Arc<std::sync::atomic::AtomicBool>,
+ }
+ 
++/// The visible text's identity: the same content hashes the same, so an acknowledged "done" can be
++/// tied to it and a different screen judged afresh. Not a cryptographic hash; only equality
++/// within this process matters.
++fn screen_hash(text: &str) -> u64 {
++    use std::hash::{Hash, Hasher};
++    let mut h = std::collections::hash_map::DefaultHasher::new();
++    text.hash(&mut h);
++    h.finish()
++}
++
+ /// The one thread that reads screens for profile status rules (it was a thread per read, per
+ /// session, every second). It ends when the engine's state, which holds the sender, goes.
+ fn start_addon_worker() -> Option<std::sync::mpsc::Sender<AddonRead>> {
+@@ -346,18 +358,32 @@ fn start_addon_worker() -> Option<std::sync::mpsc::Sender<AddonRead>> {
+             let instance = io.instance;
+             let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                 let text = crate::screen::screen(&mut io.lock_terminal());
+-                crate::addons::screen_status(&rules, &text)
++                (crate::addons::screen_status(&rules, &text), screen_hash(&text))
+             }));
+             busy.store(false, Ordering::Release);
+-            let Ok(status) = read else {
++            let Ok((status, screen)) = read else {
+                 log::warn!("add-on status: reading the screen of {id} failed");
+                 continue;
+             };
+             engine.post(Box::new(move |ctx: &mut Ctx<'_>| {
+-                if let Some(rt) = ctx.state.rt.sessions.get_mut(&id)
+-                    && rt.io.instance == instance
+-                    && rt.addon_status != status
+-                {
++                let Some(rt) = ctx.state.rt.sessions.get_mut(&id).filter(|rt| rt.io.instance == instance) else {
++                    return;
++                };
++                rt.addon_screen = Some(screen);
++                // The person already saw this exact text's "done": the same text is not that again
++                // (the acknowledgement is bound to the content, so a redraw that leaves it
++                // unchanged changes nothing). Any other verdict retires the acknowledgement.
++                let mut status = status;
++                if status == Some(csm_core::addons::ProfileStatus::Done) {
++                    if rt.addon_done_acked == Some(screen) {
++                        status = None;
++                    } else {
++                        rt.addon_done_acked = None;
++                    }
++                } else {
++                    rt.addon_done_acked = None;
++                }
++                if rt.addon_status != status {
+                     rt.addon_status = status;
+                     ctx.state.rt.dirty = true;
+                 }
+diff --git a/crates/csm-engine/src/session.rs b/crates/csm-engine/src/session.rs
+index 2aad3eb..ec6ddb8 100644
+--- a/crates/csm-engine/src/session.rs
++++ b/crates/csm-engine/src/session.rs
+@@ -57,6 +57,12 @@ pub(crate) struct SessionRt {
+     pub heuristic_message: Option<String>,
+     /// The status a profile's status rules read from the screen (`addons.rs`), when they match.
+     pub addon_status: Option<csm_core::addons::ProfileStatus>,
++    /// The hash of the visible text the last finished read judged: a `done` acknowledged on that
++    /// text is not judged again from the same text (a redraw that leaves it unchanged), while a
++    /// different screen is judged afresh.
++    pub addon_screen: Option<u64>,
++    /// The screen whose `done` the person acknowledged (see [`SessionRt::acknowledge`]).
++    pub addon_done_acked: Option<u64>,
+     /// When the screen was last read for those rules (ms since the epoch).
+     pub addon_checked_ms: i64,
+     /// A screen read for those rules is still on its worker: no second one starts meanwhile.
+@@ -113,6 +119,8 @@ impl SessionRt {
+             heuristic: None,
+             heuristic_message: None,
+             addon_status: None,
++            addon_screen: None,
++            addon_done_acked: None,
+             addon_checked_ms: 0,
+             addon_busy: Arc::new(AtomicBool::new(false)),
+             addon_seen: None,
+@@ -148,6 +156,15 @@ impl SessionRt {
+         if self.heuristic.take().is_some() {
+             changed = true;
+         }
++        // An add-on's "done" is the screen's word, not a report: it retires like an unseen result
++        // once the person looked. The text it came from is remembered by its hash, so a redraw that
++        // leaves that text unchanged is not judged "done" again; a different screen is. Other
++        // add-on states stay: they describe what the screen is showing now.
++        if self.addon_status == Some(csm_core::addons::ProfileStatus::Done) {
++            self.addon_status = None;
++            self.addon_done_acked = self.addon_screen;
++            changed = true;
++        }
+         self.heuristic_message = None;
+         self.io.detector().notify_user_interacted();
+         self.io.mark_addressed();
+diff --git a/crates/csm-engine/tests/addon_done_ack.rs b/crates/csm-engine/tests/addon_done_ack.rs
+new file mode 100644
+index 0000000..42e1268
+--- /dev/null
++++ b/crates/csm-engine/tests/addon_done_ack.rs
+@@ -0,0 +1,87 @@
++//! An add-on's "done" retires when the person looks at the session, and the unchanged screen is
++//! not read (and judged "done") again; a screen that was drawn anew is judged afresh. Its own test
++//! binary: the read counter is process-wide.
++#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
++
++mod common;
++
++use std::time::Duration;
++
++use common::{H, test_app};
++use serde_json::json;
++
++const DEMO: &str = r#"
++[addon]
++id = "demo"
++name = "Demo pack"
++version = "0.1.0"
++description = "A demo pack"
++api = 1
++kind = "pack"
++
++[[profile]]
++name = "agent"
++argv = ["demo-agent"]
++status = [
++  { match = '(?i)allow\?', status = "needs_you_approval" },
++  { match = '(?i)worked for \d+[hms]', status = "done" },
++  { match = '(?i)\? for shortcuts', status = "idle" },
++]
++"#;
++
++/// The screen a finished turn leaves: the turn-metrics line above, the idle footer below.
++fn finished_turn(seconds: &str) -> Vec<u8> {
++    format!("\x1b[2J\x1b[H✔ Worked for {seconds}\r\n\r\n› \r\n  ? for shortcuts\r\n").into_bytes()
++}
++
++#[test]
++fn an_add_on_done_retires_when_looked_at_and_a_new_screen_judges_it_again() {
++    let dir = tempfile::tempdir().unwrap();
++    let root = dir.path().join("addons").join("demo");
++    std::fs::create_dir_all(&root).unwrap();
++    std::fs::write(root.join("addon.toml"), DEMO).unwrap();
++    let state = dir.path().join("state.json");
++    let folder = dir.path().join("work");
++    std::fs::create_dir_all(&folder).unwrap();
++    let h = H::start(test_app(), move |o| {
++        o.save_path = Some(state);
++        o.restore_on_start = false;
++    });
++    h.wait_until("the add-on", |s| s.addons.len() == 1);
++    let demo = h.ok("addon_list", json!({})).data["addons"][0].clone();
++    h.ok("addon_enable", json!({"id": "demo", "version": demo["version"], "digest": demo["digest"]}));
++    let id = h.ok("session_new", json!({"folder": folder.display().to_string(), "profile": "demo.agent", "focus": false})).data["id"]
++        .as_str()
++        .unwrap()
++        .to_owned();
++    h.wait_status(&id, csm_engine::Status::Idle);
++    let pty = h.pty_of(&id);
++
++    // A finished turn reads as "done", the idle footer below notwithstanding.
++    pty.emit(&finished_turn("12s"));
++    h.wait_status(&id, csm_engine::Status::DoneUnseen);
++
++    // Looking at it retires the result ...
++    h.ok("session_focus", json!({"session_id": id}));
++    h.wait_status(&id, csm_engine::Status::Idle);
++
++    // ... and the unchanged screen is not read again, so it cannot come back by itself.
++    std::thread::sleep(Duration::from_millis(1200));
++    let before = csm_engine::addons::screen_reads();
++    std::thread::sleep(Duration::from_millis(2200));
++    let reads = csm_engine::addons::screen_reads() - before;
++    eprintln!("screen reads in 2.2 s after acknowledging: {reads}");
++    assert_eq!(reads, 0, "the acknowledged screen was read again");
++    assert_eq!(h.engine.view().session(&id).unwrap().status, csm_engine::Status::Idle);
++
++    // The same text read again (a redraw that leaves it unchanged) is the screen that was seen:
++    // still no "done".
++    pty.emit(&finished_turn("12s"));
++    std::thread::sleep(Duration::from_millis(1600));
++    assert!(csm_engine::addons::screen_reads() > before, "the redrawn screen was not read");
++    assert_eq!(h.engine.view().session(&id).unwrap().status, csm_engine::Status::Idle);
++
++    // A screen drawn anew is judged afresh: the next turn's end is "done" again.
++    pty.emit(&finished_turn("3s"));
++    h.wait_status(&id, csm_engine::Status::DoneUnseen);
++}
+diff --git a/samples/addons/codebuddy-cli/addon.toml b/samples/addons/codebuddy-cli/addon.toml
+index 2723d5d..e03bb58 100644
+--- a/samples/addons/codebuddy-cli/addon.toml
++++ b/samples/addons/codebuddy-cli/addon.toml
+@@ -12,17 +12,25 @@
+ # CodeShellManager does not know CodeBuddy's session ids, so a {session_id} resume template would
+ # not help here.
+ #
+-# STATUS RULES: DRAFT, 待实测 (not yet verified against live output). They come from the CodeBuddy
+-# 2.191.3 TUI strings and one real first-run capture, not from a finished turn of each state. The
+-# approval rule uses the exact labels of the tool confirmation panel ("Do you want to proceed?",
+-# "1. Yes", "2. Yes, and don't ask again for session", "3. No, and tell CodeBuddy what to do
+-# differently") and of the workspace-trust box ("Do you trust the files in this folder?"), which
+-# was captured. The idle rule uses the footer hint "? for shortcuts" (drawn only with an empty
+-# input, the default permission mode and the shortcuts status-line segment); if that hint is
+-# disabled, no idle rule matches and the app's usual rules decide. The working rule is the weakest:
+-# a plain wait in our capture showed no screen text at all (the spinner ran in the terminal title),
+-# so it only matches the "esc to interrupt" and MCP-start lines that CodeBuddy draws in some
+-# contexts. Check it in a real session and adjust here if a status stops tracking.
++# STATUS RULES: DRAFT, 待实测 (not verified against a live finished turn yet). The strings come from
++# the CodeBuddy 2.191.3 TUI bundle, not from screens captured in each state. The approval rule uses
++# the exact labels of the tool confirmation panel ("Do you want to proceed?", "1. Yes", "2. Yes,
++# and don't ask again for session", "3. No, and tell CodeBuddy what to do differently") and of the
++# workspace-trust box ("Do you trust the files in this folder?"), which was captured. The working
++# rule matches the spinner line the bundle draws in some contexts, "(12s • esc to interrupt)", and
++# the MCP-start lines; a plain wait in our capture showed no screen text at all (the spinner ran in
++# the terminal title), so it is still the weakest link. The question rule uses the choice-panel
++# footers the bundle carries ("Space to select/deselect", "Enter to confirm · Esc to cancel"); the
++# panel's own heading was not found, so it is 待实测 too. The done rule matches the turn-metrics line
++# the bundle renders after a turn, "✔ Worked for 12s" (its durations are "12s", "5m 03s" and
++# "1h 02m 03s"); whether that line stays in the visible tail long enough, and whether it disappears
++# when the person types, is 待实测. The idle rule uses the footer hint "? for shortcuts" (drawn only
++# with an empty input, the default permission mode and the shortcuts status-line segment); if that
++# hint is disabled, no idle rule matches and the app's usual rules decide.
++# ORDER MATTERS (the first matching rule wins): approval, working, question, done, idle. "working"
++# must beat "done" because a finished turn's "Worked for" line can still sit in the tail while the
++# next turn prints its spinner; "done" must beat "idle" because the idle footer also shows on the
++# finished screen.
+ # Rules match against the last 12 non-empty screen lines; the first matching rule wins.
+ # Patterns are TOML literal strings ('...'), so a backslash is a regex backslash.
+ 
+@@ -30,7 +38,7 @@
+ id = "codebuddy-cli"
+ name = "CodeBuddy CLI"
+ version = "0.1.0"
+-description = "Launch profiles for Tencent's CodeBuddy Code CLI, with status detection for approvals, work and idle."
++description = "Launch profiles for Tencent's CodeBuddy Code CLI, with status detection for approvals, questions, work, done and idle."
+ api = 1
+ kind = "pack"
+ author = "CodeShellManager samples"
+@@ -43,7 +51,9 @@ argv = ["codebuddy"]
+ resume = "re-run"
+ status = [
+   { match = '(?i)do you want to (proceed|create|make this edit|multi edit|allow)|do you trust the files in this folder|yes, and don\.t ask again|no, and tell codebuddy what to do differently', status = "needs_you_approval" },
+-  { match = '(?i)esc to interrupt|starting mcp servers?|booting mcp server', status = "working" },
++  { match = '(?i)\(\d+s\s+\S\s+esc to interrupt\)|esc to interrupt|starting mcp servers?|booting mcp server', status = "working" },
++  { match = '(?i)space to select/deselect|enter to confirm.{0,4}esc to cancel', status = "needs_you_question" },
++  { match = '(?im)^\W{0,4}worked for \d+[hms](?:\s+\d{2}[ms])?(?:\s+\d{2}s)?', status = "done" },
+   { match = '(?i)\? for shortcuts', status = "idle" },
+ ]
+ 
+@@ -54,7 +64,9 @@ argv = ["codebuddy", "--continue"]
+ resume = "re-run"
+ status = [
+   { match = '(?i)do you want to (proceed|create|make this edit|multi edit|allow)|do you trust the files in this folder|yes, and don\.t ask again|no, and tell codebuddy what to do differently', status = "needs_you_approval" },
+-  { match = '(?i)esc to interrupt|starting mcp servers?|booting mcp server', status = "working" },
++  { match = '(?i)\(\d+s\s+\S\s+esc to interrupt\)|esc to interrupt|starting mcp servers?|booting mcp server', status = "working" },
++  { match = '(?i)space to select/deselect|enter to confirm.{0,4}esc to cancel', status = "needs_you_question" },
++  { match = '(?im)^\W{0,4}worked for \d+[hms](?:\s+\d{2}[ms])?(?:\s+\d{2}s)?', status = "done" },
+   { match = '(?i)\? for shortcuts', status = "idle" },
+ ]
+ 

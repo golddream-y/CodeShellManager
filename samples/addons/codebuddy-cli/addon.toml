@@ -12,17 +12,25 @@
 # CodeShellManager does not know CodeBuddy's session ids, so a {session_id} resume template would
 # not help here.
 #
-# STATUS RULES: DRAFT, 待实测 (not yet verified against live output). They come from the CodeBuddy
-# 2.191.3 TUI strings and one real first-run capture, not from a finished turn of each state. The
-# approval rule uses the exact labels of the tool confirmation panel ("Do you want to proceed?",
-# "1. Yes", "2. Yes, and don't ask again for session", "3. No, and tell CodeBuddy what to do
-# differently") and of the workspace-trust box ("Do you trust the files in this folder?"), which
-# was captured. The idle rule uses the footer hint "? for shortcuts" (drawn only with an empty
-# input, the default permission mode and the shortcuts status-line segment); if that hint is
-# disabled, no idle rule matches and the app's usual rules decide. The working rule is the weakest:
-# a plain wait in our capture showed no screen text at all (the spinner ran in the terminal title),
-# so it only matches the "esc to interrupt" and MCP-start lines that CodeBuddy draws in some
-# contexts. Check it in a real session and adjust here if a status stops tracking.
+# STATUS RULES: DRAFT, 待实测 (not verified against a live finished turn yet). The strings come from
+# the CodeBuddy 2.191.3 TUI bundle, not from screens captured in each state. The approval rule uses
+# the exact labels of the tool confirmation panel ("Do you want to proceed?", "1. Yes", "2. Yes,
+# and don't ask again for session", "3. No, and tell CodeBuddy what to do differently") and of the
+# workspace-trust box ("Do you trust the files in this folder?"), which was captured. The working
+# rule matches the spinner line the bundle draws in some contexts, "(12s • esc to interrupt)", and
+# the MCP-start lines; a plain wait in our capture showed no screen text at all (the spinner ran in
+# the terminal title), so it is still the weakest link. The question rule uses the choice-panel
+# footers the bundle carries ("Space to select/deselect", "Enter to confirm · Esc to cancel"); the
+# panel's own heading was not found, so it is 待实测 too. The done rule matches the turn-metrics line
+# the bundle renders after a turn, "✔ Worked for 12s" (its durations are "12s", "5m 03s" and
+# "1h 02m 03s"); whether that line stays in the visible tail long enough, and whether it disappears
+# when the person types, is 待实测. The idle rule uses the footer hint "? for shortcuts" (drawn only
+# with an empty input, the default permission mode and the shortcuts status-line segment); if that
+# hint is disabled, no idle rule matches and the app's usual rules decide.
+# ORDER MATTERS (the first matching rule wins): approval, working, question, done, idle. "working"
+# must beat "done" because a finished turn's "Worked for" line can still sit in the tail while the
+# next turn prints its spinner; "done" must beat "idle" because the idle footer also shows on the
+# finished screen.
 # Rules match against the last 12 non-empty screen lines; the first matching rule wins.
 # Patterns are TOML literal strings ('...'), so a backslash is a regex backslash.
 
@@ -30,7 +38,7 @@
 id = "codebuddy-cli"
 name = "CodeBuddy CLI"
 version = "0.1.0"
-description = "Launch profiles for Tencent's CodeBuddy Code CLI, with status detection for approvals, work and idle."
+description = "Launch profiles for Tencent's CodeBuddy Code CLI, with status detection for approvals, questions, work, done and idle."
 api = 1
 kind = "pack"
 author = "CodeShellManager samples"
@@ -43,7 +51,9 @@ argv = ["codebuddy"]
 resume = "re-run"
 status = [
   { match = '(?i)do you want to (proceed|create|make this edit|multi edit|allow)|do you trust the files in this folder|yes, and don\.t ask again|no, and tell codebuddy what to do differently', status = "needs_you_approval" },
-  { match = '(?i)esc to interrupt|starting mcp servers?|booting mcp server', status = "working" },
+  { match = '(?i)\(\d+s\s+\S\s+esc to interrupt\)|esc to interrupt|starting mcp servers?|booting mcp server', status = "working" },
+  { match = '(?i)space to select/deselect|enter to confirm.{0,4}esc to cancel', status = "needs_you_question" },
+  { match = '(?im)^\W{0,4}worked for \d+[hms](?:\s+\d{2}[ms])?(?:\s+\d{2}s)?', status = "done" },
   { match = '(?i)\? for shortcuts', status = "idle" },
 ]
 
@@ -54,7 +64,9 @@ argv = ["codebuddy", "--continue"]
 resume = "re-run"
 status = [
   { match = '(?i)do you want to (proceed|create|make this edit|multi edit|allow)|do you trust the files in this folder|yes, and don\.t ask again|no, and tell codebuddy what to do differently', status = "needs_you_approval" },
-  { match = '(?i)esc to interrupt|starting mcp servers?|booting mcp server', status = "working" },
+  { match = '(?i)\(\d+s\s+\S\s+esc to interrupt\)|esc to interrupt|starting mcp servers?|booting mcp server', status = "working" },
+  { match = '(?i)space to select/deselect|enter to confirm.{0,4}esc to cancel', status = "needs_you_question" },
+  { match = '(?im)^\W{0,4}worked for \d+[hms](?:\s+\d{2}[ms])?(?:\s+\d{2}s)?', status = "done" },
   { match = '(?i)\? for shortcuts', status = "idle" },
 ]
 

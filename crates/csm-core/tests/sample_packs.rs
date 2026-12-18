@@ -30,6 +30,27 @@ fn codex_cli_parses_clean_and_its_rules_match() {
 }
 
 #[test]
+fn codebuddy_cli_parses_clean_and_its_rules_match() {
+    let p = pack("codebuddy-cli", include_str!("../../../samples/addons/codebuddy-cli/addon.toml"));
+    assert_eq!(p.profiles.len(), 2);
+    assert_eq!(p.profiles[0].argv, vec!["codebuddy"]);
+    assert_eq!(p.profiles[1].argv, vec!["codebuddy", "--continue"]);
+    assert!(p.profiles.iter().all(|x| x.resume == ResumeRule::ReRun && x.status.len() == 5));
+    let rules = &p.profiles[0].status;
+    let st = |screen: &str| match_status(rules, screen);
+    assert_eq!(st("Do you want to proceed?\n 1. Yes\n 2. Yes, and don't ask again for session"), Some(ProfileStatus::NeedsYouApproval));
+    assert_eq!(st("• (12s • esc to interrupt)\n\n› Explain this\n  ? for shortcuts"), Some(ProfileStatus::Working));
+    assert_eq!(st("Which one?\n  Space to select/deselect · Enter to confirm · Esc to disable all"), Some(ProfileStatus::NeedsYouQuestion));
+    assert_eq!(st("Enter to confirm · Esc to cancel"), Some(ProfileStatus::NeedsYouQuestion));
+    // The finished turn's line wins over the idle footer drawn on the same screen: "done" must
+    // come before "idle", or this is Idle and the completion is lost.
+    assert_eq!(st("✔ Worked for 12s\n\n› \n  ? for shortcuts"), Some(ProfileStatus::Done));
+    assert_eq!(st("✔ Worked for 1h 02m 03s"), Some(ProfileStatus::Done));
+    assert_eq!(st("› Write tests for\n  ? for shortcuts"), Some(ProfileStatus::Idle));
+    assert_eq!(st("some plain output"), None);
+}
+
+#[test]
 fn gemini_cli_parses_clean_and_its_rules_match() {
     let p = pack("gemini-cli", include_str!("../../../samples/addons/gemini-cli/addon.toml"));
     assert_eq!(p.profiles.len(), 2);
