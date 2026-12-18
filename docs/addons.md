@@ -1170,6 +1170,7 @@ Claude Code token and API-equivalent cost accounting from Claude's own transcrip
 | `session-summary` | process | the Session summary plugin above |
 | `themes` | pack | three dark themes: Catppuccin Frappé and Macchiato (official palette, MIT) and an original High contrast |
 | `theme-fun` | pack | three original themes: Emacs (dark, square, monospace UI), Windows 98 (3D bevels, navy title bar, W95FA pixel font) and Blossom (soft corners, Varela Round). Brings `fonts/` |
+| `neumorphic-dev` | pack | a light (primary) and a dark soft-grey neumorphic palette pair, soft corners, flat hairlines. Degraded: the theme schema has no soft/inset shadows, so this is palette-only neumorphism (see `docs/design/neumorphic-theme.md`) |
 
 The MSI installs per machine and add-ons live per user, so nothing is enabled or copied at install
 time. **Settings > Add-ons > Install samples** (`addon_install_samples`) copies each sample folder

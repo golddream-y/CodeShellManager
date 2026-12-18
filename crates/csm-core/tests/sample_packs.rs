@@ -142,6 +142,20 @@ fn the_themes_pack_has_three_dark_themes_with_full_palettes_and_no_warnings() {
 }
 
 #[test]
+fn the_neumorphic_pack_has_a_light_primary_and_a_dark_secondary_with_full_palettes_and_no_warnings() {
+    let p = pack("neumorphic-dev", include_str!("../../../samples/addons/neumorphic-dev/addon.toml"));
+    assert!(p.profiles.is_empty() && p.commands.is_empty() && p.slash.is_empty(), "colours only");
+    let ids: Vec<(&str, csm_core::addons::ThemeBase)> = p.themes.iter().map(|t| (t.id.as_str(), t.base)).collect();
+    assert_eq!(ids, vec![("neumorphic-light", csm_core::addons::ThemeBase::Light), ("neumorphic-dark", csm_core::addons::ThemeBase::Dark)]);
+    for t in &p.themes {
+        assert_eq!(t.colors.len(), 26, "{}: every palette slot", t.id);
+        assert_eq!(t.terminal.len(), 20, "{}: 16 ANSI colours plus foreground, background, cursor, selection", t.id);
+        assert_eq!(t.style.corners, csm_core::addons::Corners::Soft, "{}: the soft face", t.id);
+        assert_eq!(t.style.borders, csm_core::addons::Borders::Flat, "{}: no classic 3D bevel", t.id);
+    }
+}
+
+#[test]
 fn the_fun_themes_pack_has_two_dark_and_light_themes_with_full_palettes_and_no_warnings() {
     let p = pack("theme-fun", include_str!("../../../samples/addons/theme-fun/addon.toml"));
     assert!(p.profiles.is_empty() && p.commands.is_empty() && p.slash.is_empty(), "colours only");

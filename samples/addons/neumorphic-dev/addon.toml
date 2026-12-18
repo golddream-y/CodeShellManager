@@ -1,0 +1,158 @@
+# Sample add-on: a "Neumorphic Dev" colour theme pair, nothing else (no programs, no
+# commands). It is a *degraded* neumorphic theme: the add-on theme schema has no shadow,
+# elevation or border-colour tokens, so this pack can only match neumorphism's palette and
+# corner softness, not its raised/inset soft shadows. See docs/design/neumorphic-theme.md.
+#
+# Shipped with CodeShellManager under <install dir>\samples\addons\. Settings > Add-ons >
+# "Install samples" copies it into your add-ons folder; it stays off until you Enable it.
+# Then Settings > Appearance lists "Neumorphic Dev Light" under Light theme and
+# "Neumorphic Dev Dark" under Dark theme. See docs/addons.md, "Themes".
+#
+# Original palette, not a copy of any third-party theme file. Every colour is optional: a
+# missing one is the base theme's (Latte for "light", Mocha for "dark").
+#
+# Palette intent: one cool-grey face per mode, three shallow tonal steps for surfaces, a muted
+# indigo primary, and status colours kept dark/light enough to read on the face without relying
+# on hue alone. Corners are "soft" (1.5x) and borders "flat" (a hairline, never the classic 3D
+# bevel, which is the opposite of neumorphism).
+
+[addon]
+id = "neumorphic-dev"
+name = "Neumorphic Dev"
+version = "0.1.0"
+description = "A soft-grey neumorphic palette pair for development: light (primary) and dark (secondary). Degraded: no soft shadows in the current theme schema."
+api = 1
+kind = "pack"
+author = "CodeShellManager samples"
+
+[[theme]]
+id = "neumorphic-light"
+name = "Neumorphic Dev Light"
+base = "light"
+description = "Soft cool-grey face, shallow tonal surfaces, muted indigo primary. Light is the primary theme."
+
+[theme.style]
+corners = "soft"          # 1.5x radii: the rounded, soft-face half of neumorphism
+borders = "flat"          # one hairline; "bevel" is classic 3D and would fight the look
+
+[theme.style.titlebar]
+background = "#dce1e9"    # the same face as the sidebar, so the frame reads as one slab
+text = "#2f3542"
+inactive_background = "#d6dce5"
+inactive_text = "#555d6b"
+
+[theme.colors]
+rosewater = "#4f5d75"     # terminal cursor (only slot this token derives from)
+flamingo = "#a25460"
+pink = "#9c4d80"
+mauve = "#6b5b95"
+red = "#b3261e"           # error / danger
+maroon = "#8c2f39"
+peach = "#c2611c"         # needs-you approval
+yellow = "#b3862a"        # needs-you question
+green = "#4a8f5c"         # done
+teal = "#1f7a70"
+sky = "#2f7f9e"
+sapphire = "#2f6f9e"
+blue = "#3b6ea5"          # primary / working
+lavender = "#5a6fa8"
+text = "#2f3542"
+subtext1 = "#3c4350"
+subtext0 = "#4a5160"
+overlay2 = "#5c6472"      # muted text
+overlay1 = "#6f7887"      # idle / asleep / starting status glyph
+overlay0 = "#8b93a1"      # faint text
+surface2 = "#b2bccb"      # strong hairline
+surface1 = "#c0c9d6"      # hover fill
+surface0 = "#ccd4e0"      # selected row + hairline
+base = "#e0e5ec"          # the face: window body, cards, panels
+mantle = "#dce1e9"        # sidebar, title bar
+crust = "#d3dae3"         # deepest step: code background
+
+[theme.terminal]
+foreground = "#2b303b"
+background = "#f2f5f9"
+cursor = "#3b6ea5"
+selection = "#c9d3e2"
+black = "#343a46"
+red = "#b3261e"
+green = "#2f7d4f"
+yellow = "#8a6a00"
+blue = "#3b6ea5"
+magenta = "#6b5b95"
+cyan = "#1f7a70"
+white = "#8a93a1"        # ANSI "white" on a light terminal: a mid grey, not #ffffff
+bright_black = "#5c6472"
+bright_red = "#93201a"
+bright_green = "#276b44"
+bright_yellow = "#756000"
+bright_blue = "#335f8f"
+bright_magenta = "#5a4d82"
+bright_cyan = "#1a6a62"
+bright_white = "#6f7887"
+
+[[theme]]
+id = "neumorphic-dark"
+name = "Neumorphic Dev Dark"
+base = "dark"
+description = "The same soft-face palette at night: charcoal face, shallow tonal surfaces, a pale indigo primary."
+
+[theme.style]
+corners = "soft"
+borders = "flat"
+
+[theme.style.titlebar]
+background = "#292e37"
+text = "#d9dee6"
+inactive_background = "#252a33"
+inactive_text = "#98a1ae"
+
+[theme.colors]
+rosewater = "#c9a0ae"
+flamingo = "#d18b9c"
+pink = "#cf8fc0"
+mauve = "#b49ad6"
+red = "#e07a78"
+maroon = "#d08a8f"
+peach = "#dda05a"
+yellow = "#cfb45e"
+green = "#8fc59a"
+teal = "#7fc4bd"
+sky = "#8bc4dc"
+sapphire = "#82b4d8"
+blue = "#8fb4e0"
+lavender = "#a9aede"
+text = "#d9dee6"
+subtext1 = "#c3cad4"
+subtext0 = "#aeb6c2"
+overlay2 = "#98a1ae"
+overlay1 = "#8a93a1"
+overlay0 = "#6f7886"
+surface2 = "#525b69"
+surface1 = "#454d5a"
+surface0 = "#3a414d"
+base = "#2b303a"
+mantle = "#292e37"
+crust = "#232830"
+
+[theme.terminal]
+foreground = "#d9dee6"
+background = "#262b33"
+cursor = "#c9a0ae"
+selection = "#414957"
+black = "#3a414d"
+red = "#e07a78"
+green = "#8fc59a"
+yellow = "#cfb45e"
+blue = "#8fb4e0"
+magenta = "#b49ad6"
+cyan = "#7fc4bd"
+white = "#c3cad4"
+bright_black = "#5a6371"
+bright_red = "#f0928f"
+bright_green = "#a6d6b0"
+bright_yellow = "#ddc77a"
+bright_blue = "#a6c6ea"
+bright_magenta = "#c6b0e2"
+bright_cyan = "#96d4cd"
+bright_white = "#e6eaf0"
