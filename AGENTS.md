@@ -28,6 +28,14 @@ CLI Agent 放进真实伪终端并行托管，并提供统一会话状态、全�
   为单个 CLI 写特例；这也是本团队引入 Codebuddy CLI 等新工具的方式。
 - **国际化：** 上游 i18n 零基础，没有现成框架。这是本团队的改造方向，不是上游已有能力；动工前先按
   §5 写 spec，并把「新增可提交的上游代码」与「本 fork 的取舍记录」分开。
+  - **文案边界：** 只翻译 GUI 可见文案。面向机器与契约的内容保持英文：`ToolSpec` 的 id 与 summary、
+    MCP 工具名与 description、`docs/tools.md` 生成物、CLI 输出、错误契约（`ToolError`）、路径与命令、
+    日志，以及 Agent / 分支 / 主题 / 分组等数据名。专业计算机术语可保留英文，不强译。
+  - **跨 crate 文案：** toast、系统通知、退出解释等由 `csm-core` 拼好的成品字符串，必须改成
+    「键 + 参数」结构，再由 UI 渲染；不允许把英文整句硬套成中文，英文单复数与中英语序差异靠
+    键 + 参数解决。
+  - 术语与逐屏覆盖见 [docs/i18n.md](docs/i18n.md)，阶段三设计见
+    [docs/i18n-phase3-plan.md](docs/i18n-phase3-plan.md)。
 - **历史目录：** `docs/wpf/superpowers/` 是 0.x WPF 时代的上游历史产物，不是本 fork 的流程目录；
   本 fork 的 spec / status 在 `docs/superpowers/`，两者不合并、不互相搬运。
 
