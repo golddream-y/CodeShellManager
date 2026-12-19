@@ -22,9 +22,9 @@
 //! [`tr`] takes a literal key, which is what every screen has. [`tr_dyn`] takes one the UI receives
 //! as data (an engine `ToolSpec` title, a string an add-on supplies) and returns a [`Cow`]; no
 //! production caller uses it yet, so those strings still draw English (see `docs/i18n.md`).
-//! [`tf_dyn`] is the same lookup for a keyed message the engine sends with a toast: it renders
-//! when the toast is drawn ([`crate::msg::Msg`]), so the table stays the only place a language is
-//! chosen.
+//! [`tf_dyn_in`] is [`tf`] for a key the UI receives at run time (an engine message key), and says
+//! so with `None` when neither table has it: the caller then draws the English the producer sent
+//! beside the key, so the tables stay the only place a language is chosen.
 
 use std::borrow::Cow;
 use std::sync::OnceLock;
@@ -761,14 +761,12 @@ pub fn tf(key: &'static str, args: &[&str]) -> String {
     tf_in(language(), key, args)
 }
 
-/// [`tf`] for a key the UI receives at run time (an engine message key, `csm_peer_proto::keys`),
-/// with the same fallback [`tr_dyn`] has: the current language, then English, then the key itself.
-/// [`Msg`](crate::msg::Msg) is the only caller: it renders a message when it is drawn.
-pub fn tf_dyn(key: &str, args: &[&str]) -> String {
-    match lookup_key(key) {
-        Some(template) => fill(template, args),
-        None => key.to_owned(),
-    }
+/// [`tf`] with the language given and a key the UI receives at run time (an engine message key,
+/// `csm_peer_proto::keys`). The same fallback as [`tr_dyn`] applies — the language given, then
+/// English — but a key neither table has comes back as `None` rather than as the key: the caller
+/// then draws the English text the producer sent beside it.
+pub fn tf_dyn_in(lang: Language, key: &str, args: &[&str]) -> Option<String> {
+    lookup_key_in(lang, key).map(|template| fill(template, args))
 }
 
 /// The row for `key` in the language the app draws in, falling back to English. `None` when
@@ -788,8 +786,9 @@ pub fn tf_in(lang: Language, key: &'static str, args: &[&str]) -> String {
     fill(tr_in(lang, key), args)
 }
 
-/// `template` with its `{}` slots filled left to right. The one filler: [`tf`] and [`tf_dyn`]
-/// both come through here, so a value lands in a slot the same way whichever key found it.
+/// `template` with its `{}` slots filled left to right. The one filler: [`tf`], [`tf_in`] and
+/// [`tf_dyn_in`] all come through here, so a value lands in a slot the same way whichever key
+/// found it.
 pub(crate) fn fill(template: &str, args: &[&str]) -> String {
     let mut out = String::with_capacity(template.len() + 16);
     let mut rest = template;

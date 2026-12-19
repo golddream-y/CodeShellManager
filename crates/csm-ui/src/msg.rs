@@ -8,6 +8,11 @@
 //!
 //! Nothing here invents text. A key the tables do not have falls back to the English the producer
 //! sent beside it, so a newer engine on an older window shows words, never `toast.some_key`.
+//!
+//! Drawing borrows what it can: text and keys are already in hand, and only a message with values
+//! builds a new sentence (`render_cow`).
+
+use std::borrow::Cow;
 
 use csm_core::models::Language;
 use csm_peer_proto::WireMessage;
@@ -38,14 +43,28 @@ impl Msg {
 
     /// [`Msg::render`] in a given language, so tests do not depend on the process-wide one.
     pub fn render_in(&self, lang: Language) -> String {
-        let text = match self {
-            Msg::Key(key) => i18n::tr_in(lang, key).to_owned(),
-            Msg::Args(key, args) => i18n::tf_in(lang, key, &borrow(args)),
-            Msg::Text(text) => text.clone(),
-            Msg::Wire(wire) => wire_text(lang, wire),
-            Msg::Parts(parts) => parts.iter().map(|p| p.render_in(lang)).collect(),
-        };
-        keys::os_label(&text).into_owned()
+        self.render_cow_in(lang).into_owned()
+    }
+
+    /// [`Msg::render`] without copying text that is already there: plain text and keys borrow,
+    /// and only a message with values (which is a new sentence) allocates.
+    pub fn render_cow(&self) -> Cow<'_, str> {
+        self.render_cow_in(i18n::language())
+    }
+
+    /// [`Msg::render_cow`] in a given language.
+    pub fn render_cow_in(&self, lang: Language) -> Cow<'_, str> {
+        match self {
+            Msg::Key(key) => labeled(Cow::Borrowed(i18n::tr_in(lang, key))),
+            Msg::Text(text) => labeled(Cow::Borrowed(text.as_str())),
+            Msg::Args(key, args) => labeled(Cow::Owned(i18n::tf_in(lang, key, &borrow(args)))),
+            Msg::Wire(wire) => labeled(wire_cow(lang, wire)),
+            // One part borrows like the part does; several are joined, and each was labeled already.
+            Msg::Parts(parts) => match parts.as_slice() {
+                [one] => one.render_cow_in(lang),
+                many => Cow::Owned(many.iter().map(|p| p.render_in(lang)).collect()),
+            },
+        }
     }
 
     /// Nothing to show: an empty text, or a wire message with neither key nor text.
@@ -70,11 +89,19 @@ impl Msg {
 }
 
 /// A wire message drawn: the key in this window's language, else the English that came with it.
-fn wire_text(lang: Language, wire: &WireMessage) -> String {
-    if let Some(template) = i18n::lookup_key_in(lang, &wire.key) {
-        return i18n::fill(template, &borrow(&wire.args));
+fn wire_cow<'a>(lang: Language, wire: &'a WireMessage) -> Cow<'a, str> {
+    if let Some(drawn) = i18n::tf_dyn_in(lang, &wire.key, &borrow(&wire.args)) {
+        return Cow::Owned(drawn);
     }
-    if wire.text.is_empty() { wire.key.clone() } else { wire.text.clone() }
+    Cow::Borrowed(if wire.text.is_empty() { wire.key.as_str() } else { wire.text.as_str() })
+}
+
+/// `text` with this OS's key names. Borrows unless a name is rewritten (`Ctrl` is `⌘` on a Mac).
+fn labeled(text: Cow<'_, str>) -> Cow<'_, str> {
+    match text {
+        Cow::Borrowed(t) => keys::os_label(t),
+        Cow::Owned(t) => Cow::Owned(keys::os_label(&t).into_owned()),
+    }
 }
 
 fn borrow(args: &[String]) -> Vec<&str> {
@@ -143,5 +170,21 @@ mod tests {
         assert!(Msg::Parts(Vec::new()).is_empty());
         assert!(Msg::Text(String::new()).is_empty());
         assert!(!Msg::Key("layout.board").is_empty());
+    }
+
+    /// Text and keys are drawn from what the message already holds; only a message with values is
+    /// built new, because the sentence around those values is new.
+    #[test]
+    fn text_and_keys_are_drawn_without_copying() {
+        assert!(matches!(Msg::Text("Saved.".into()).render_cow_in(EN), Cow::Borrowed("Saved.")));
+        assert!(matches!(Msg::Key("layout.board").render_cow_in(EN), Cow::Borrowed("Board")));
+        assert!(matches!(Msg::Args("layout.board", Vec::new()).render_cow_in(EN), Cow::Owned(_)));
+        assert!(matches!(Msg::Wire(WireMessage::text("boom")).render_cow_in(EN), Cow::Borrowed("boom")));
+        // One part borrows like that part does; several are joined into a new string.
+        assert!(matches!(Msg::Parts(vec![Msg::Text("Saved.".into())]).render_cow_in(EN), Cow::Borrowed(_)));
+        assert!(matches!(
+            Msg::Parts(vec![Msg::Text("a".into()), Msg::Text("b".into())]).render_cow_in(EN),
+            Cow::Owned(_)
+        ));
     }
 }
