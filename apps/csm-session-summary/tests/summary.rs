@@ -104,8 +104,8 @@ fn installed_samples_are_all_disabled_and_the_packs_load_clean() {
     h.wait_until("scan", |s| s.addons.is_empty());
     let out = h.ok("addon_install_samples", json!({}));
     // The sample add-ons all ship disabled.
-    assert_eq!(out.data["installed"], json!(["codex-cli", "copilot-cli", "gemini-cli", "opencode", "review", "session-summary", "theme-fun", "themes"]), "{}", out.message);
-    h.wait_until("eight add-ons", |s| s.addons.len() == 8);
+    assert_eq!(out.data["installed"], json!(["codebuddy-cli", "codex-cli", "copilot-cli", "gemini-cli", "opencode", "review", "session-summary", "theme-fun", "themes"]), "{}", out.message);
+    h.wait_until("nine add-ons", |s| s.addons.len() == 9);
     let list = h.ok("addon_list", json!({})).data["addons"].clone();
     for a in list.as_array().unwrap() {
         assert_eq!(a["state"], "disabled", "{a}");
@@ -123,6 +123,12 @@ fn installed_samples_are_all_disabled_and_the_packs_load_clean() {
     let gemini = list.as_array().unwrap().iter().find(|a| a["id"] == "gemini-cli").unwrap();
     assert_eq!(gemini["problems"].as_array().unwrap().len(), 0, "{gemini}");
     assert_eq!(gemini["commands"].as_array().unwrap().len(), 2);
+    enable(&h, "codebuddy-cli");
+    let list = h.ok("addon_list", json!({})).data["addons"].clone();
+    let codebuddy = list.as_array().unwrap().iter().find(|a| a["id"] == "codebuddy-cli").unwrap();
+    assert_eq!(codebuddy["state"], "loaded");
+    assert_eq!(codebuddy["problems"].as_array().unwrap().len(), 0, "{codebuddy}");
+    assert_eq!(codebuddy["commands"].as_array().unwrap().len(), 2);
     // The themes pack: three dark themes, offered by theme_list once it is enabled.
     enable(&h, "themes");
     let themes = h.ok("theme_list", json!({})).data["themes"].clone();
@@ -131,6 +137,6 @@ fn installed_samples_are_all_disabled_and_the_packs_load_clean() {
     // A second install changes nothing.
     let again = h.ok("addon_install_samples", json!({}));
     assert_eq!(again.data["installed"], json!([]));
-    assert_eq!(again.data["skipped"].as_array().unwrap().len(), 8);
+    assert_eq!(again.data["skipped"].as_array().unwrap().len(), 9);
     h.engine.shutdown();
 }

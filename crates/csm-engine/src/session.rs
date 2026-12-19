@@ -59,6 +59,12 @@ pub(crate) struct SessionRt {
     pub heuristic_message: Option<String>,
     /// The status a profile's status rules read from the screen (`addons.rs`), when they match.
     pub addon_status: Option<csm_core::addons::ProfileStatus>,
+    /// The hash of the visible text the last finished read judged: a `done` acknowledged on that
+    /// text is not judged again from the same text (a redraw that leaves it unchanged), while a
+    /// different screen is judged afresh.
+    pub addon_screen: Option<u64>,
+    /// The screen whose `done` the person acknowledged (see [`SessionRt::acknowledge`]).
+    pub addon_done_acked: Option<u64>,
     /// When the screen was last read for those rules (ms since the epoch).
     pub addon_checked_ms: i64,
     /// A screen read for those rules is still on its worker: no second one starts meanwhile.
@@ -116,6 +122,8 @@ impl SessionRt {
             heuristic: None,
             heuristic_message: None,
             addon_status: None,
+            addon_screen: None,
+            addon_done_acked: None,
             addon_checked_ms: 0,
             addon_busy: Arc::new(AtomicBool::new(false)),
             addon_seen: None,
@@ -149,6 +157,15 @@ impl SessionRt {
     pub(crate) fn acknowledge(&mut self) -> bool {
         let mut changed = self.records.acknowledge();
         if self.heuristic.take().is_some() {
+            changed = true;
+        }
+        // An add-on's "done" is the screen's word, not a report: it retires like an unseen result
+        // once the person looked. The text it came from is remembered by its hash, so a redraw that
+        // leaves that text unchanged is not judged "done" again; a different screen is. Other
+        // add-on states stay: they describe what the screen is showing now.
+        if self.addon_status == Some(csm_core::addons::ProfileStatus::Done) {
+            self.addon_status = None;
+            self.addon_done_acked = self.addon_screen;
             changed = true;
         }
         self.heuristic_message = None;
