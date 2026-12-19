@@ -679,13 +679,13 @@ fn toast_status(state: &mut State, engine: &Engine, s: &snapshot::SessionView) {
         return;
     }
     state.rt.last_toast.insert(s.id.clone(), now);
-    let message = match s.status {
-        Status::NeedsYouApproval => format!("{} needs your approval.", s.name),
-        Status::NeedsYouQuestion => format!("{} needs you.", s.name),
-        Status::Error => format!("{} reported an error.", s.name),
-        _ => format!("{} finished.", s.name),
+    let (key, message) = match s.status {
+        Status::NeedsYouApproval => (csm_peer_proto::keys::NEEDS_APPROVAL, format!("{} needs your approval.", s.name)),
+        Status::NeedsYouQuestion => (csm_peer_proto::keys::NEEDS_YOU, format!("{} needs you.", s.name)),
+        Status::Error => (csm_peer_proto::keys::ERROR_REPORTED, format!("{} reported an error.", s.name)),
+        _ => (csm_peer_proto::keys::FINISHED, format!("{} finished.", s.name)),
     };
-    engine.events().toast(message);
+    engine.events().toast_msg(key, &[s.name.as_str()], message);
 }
 
 // ── Launch and spawn ─────────────────────────────────────────────────────────────────────
@@ -1125,7 +1125,7 @@ pub(crate) fn on_spawned(ctx: &mut Ctx<'_>, id: &str, instance: u64, result: Res
                 s.is_dormant = true;
                 s.status = SessionStatus::Idle;
             }
-            ctx.events.toast(format!("Could not start {name}: {msg}"));
+            ctx.events.toast_msg(csm_peer_proto::keys::COULD_NOT_START, &[name.as_str(), msg.as_str()], format!("Could not start {name}: {msg}"));
             ctx.state.persist();
             cbs.into_iter().map(|cb| (cb, Err(msg.clone()))).collect()
         }
@@ -1320,7 +1320,11 @@ pub(crate) fn apply_term_events(ctx: &mut Ctx<'_>, id: &str, instance: u64, even
                         .get(i)
                         .map(|s| s.name.chars().filter(|c| !c.is_control()).take(40).collect::<String>())
                         .unwrap_or_default();
-                    ctx.events.emit(Event::Toast { message: format!("Copied to the clipboard by {name}") });
+                    ctx.events.toast_msg(
+                        csm_peer_proto::keys::COPIED_BY,
+                        &[name.as_str()],
+                        format!("Copied to the clipboard by {name}"),
+                    );
                 }
             }
             _ => {}
@@ -1704,12 +1708,17 @@ fn finish_restart(ctx: &mut Ctx<'_>, reply: Option<ParkedReply>, results: Vec<(S
     ctx.state.touch();
     let ok = results.iter().filter(|(_, r)| r.is_ok()).count();
     let failed: Vec<_> = results.iter().filter_map(|(id, r)| r.as_ref().err().map(|e| json!({"session_id": id, "error": e}))).collect();
-    let mut message = match (ok, results.len()) {
-        (1, 1) => format!("Restarted {}.", results.first().map(|(id, _)| display_name(ctx.state, id)).unwrap_or_default()),
-        (o, n) => format!("Restarted {o} of {n} sessions."),
+    let one = results.first().map(|(id, _)| display_name(ctx.state, id)).unwrap_or_default();
+    // The sentence the tool answers with, and the key a window can say it by: the "stopped"
+    // clause is a sentence of its own, so each case has a key rather than a glued-on fragment.
+    let (mut key, mut args, mut message) = match (ok, results.len()) {
+        (1, 1) => (csm_peer_proto::keys::RESTARTED_ONE, vec![one.clone()], format!("Restarted {one}.")),
+        (o, n) => (csm_peer_proto::keys::RESTARTED_MANY, vec![o.to_string(), n.to_string()], format!("Restarted {o} of {n} sessions.")),
     };
     if skipped > 0 {
         message.push_str(&format!(" Stopped; {skipped} not restarted."));
+        key = if key == csm_peer_proto::keys::RESTARTED_ONE { csm_peer_proto::keys::RESTARTED_ONE_SKIPPED } else { csm_peer_proto::keys::RESTARTED_MANY_SKIPPED };
+        args.push(skipped.to_string());
     }
     if !failed.is_empty() && results.len() == 1 {
         let err = failed.first().and_then(|f| f["error"].as_str()).unwrap_or("unknown error").to_owned();
@@ -1720,7 +1729,7 @@ fn finish_restart(ctx: &mut Ctx<'_>, reply: Option<ParkedReply>, results: Vec<(S
         return;
     }
     if results.len() > 1 {
-        ctx.events.toast(message.clone());
+        ctx.events.toast_msg(key, &args.iter().map(String::as_str).collect::<Vec<_>>(), message.clone());
     }
     after_step(ctx.state, ctx.engine);
     if let Some(r) = reply {

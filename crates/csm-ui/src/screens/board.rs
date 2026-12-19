@@ -489,7 +489,7 @@ fn agent_card(
     } else if resp.clicked() {
         actions.push(Action::Tool("session_focus", json!({"session_id": s.id})));
         actions.push(Action::Tool("layout_set", json!({"group": scope.key(), "mode": "focus"})));
-        actions.push(Action::Toast(format!("Focused {}. The Board is one click away in the group bar.", s.name)));
+        actions.push(Action::Toast(format!("Focused {}. The Board is one click away in the group bar.", s.name).into()));
     }
     if resp.secondary_clicked() {
         let at = ui.ctx().pointer_latest_pos().unwrap_or(rect.right_bottom());

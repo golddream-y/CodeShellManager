@@ -404,7 +404,7 @@ impl Backend for EngineBackend {
             return Vec::new();
         }
         match reply {
-            Err(e) => vec![Notice::Error(e.to_string())],
+            Err(e) => vec![Notice::Error(e.to_string().into())],
             Ok(out) => {
                 if call.id == "settings_set"
                     && out.data["key"] == "Theme"
@@ -433,14 +433,14 @@ impl Backend for EngineBackend {
                 // A broadcast says how many sessions got the text and how many were skipped.
                 let said = ["state_import_wpf", "session_send_text_many", "update_check", "storage_info", "storage_clean"].contains(&call.id.as_str());
                 let say = said || (call.id != "app_quit" && effects.is_some_and(|e| e.intersects(loud)));
-                if say && !out.message.is_empty() { vec![Notice::Toast(out.message.clone())] } else { vec![] }
+                if say && !out.message.is_empty() { vec![Notice::Toast(out.message.clone().into())] } else { vec![] }
             }
         }
     }
 
     fn on_event(&mut self, event: &Event) -> Vec<Notice> {
         match event {
-            Event::Toast { message } => vec![Notice::Toast(message.clone())],
+            Event::Toast { message, msg } => vec![Notice::Toast(crate::msg::Msg::from_wire(msg.as_ref(), message.clone()))],
             // The mode changed by `theme_set` or by another client: draw it here too.
             Event::SettingChanged { key, value } if key == "Theme" => {
                 if let Some(v) = value.as_str() {

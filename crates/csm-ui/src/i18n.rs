@@ -22,6 +22,9 @@
 //! [`tr`] takes a literal key, which is what every screen has. [`tr_dyn`] takes one the UI receives
 //! as data (an engine `ToolSpec` title, a string an add-on supplies) and returns a [`Cow`]; no
 //! production caller uses it yet, so those strings still draw English (see `docs/i18n.md`).
+//! [`tf_dyn`] is the same lookup for a keyed message the engine sends with a toast: it renders
+//! when the toast is drawn ([`crate::msg::Msg`]), so the table stays the only place a language is
+//! chosen.
 
 use std::borrow::Cow;
 use std::sync::OnceLock;
@@ -758,10 +761,38 @@ pub fn tf(key: &'static str, args: &[&str]) -> String {
     tf_in(language(), key, args)
 }
 
+/// [`tf`] for a key the UI receives at run time (an engine message key, `csm_peer_proto::keys`),
+/// with the same fallback [`tr_dyn`] has: the current language, then English, then the key itself.
+/// [`Msg`](crate::msg::Msg) is the only caller: it renders a message when it is drawn.
+pub fn tf_dyn(key: &str, args: &[&str]) -> String {
+    match lookup_key(key) {
+        Some(template) => fill(template, args),
+        None => key.to_owned(),
+    }
+}
+
+/// The row for `key` in the language the app draws in, falling back to English. `None` when
+/// neither table has it, which is what lets a message from a newer engine fall back to its own
+/// English text instead of a bare key.
+pub fn lookup_key(key: &str) -> Option<&'static str> {
+    lookup_key_in(language(), key)
+}
+
+/// [`lookup_key`] with the language given.
+pub fn lookup_key_in(lang: Language, key: &str) -> Option<&'static str> {
+    lookup(table(lang), key).or_else(|| lookup(EN, key)).filter(|s| !s.is_empty())
+}
+
 /// [`tf`] with the language given, so tests do not depend on the process-wide one.
 pub fn tf_in(lang: Language, key: &'static str, args: &[&str]) -> String {
-    let mut out = String::with_capacity(key.len() + 16);
-    let mut rest = tr_in(lang, key);
+    fill(tr_in(lang, key), args)
+}
+
+/// `template` with its `{}` slots filled left to right. The one filler: [`tf`] and [`tf_dyn`]
+/// both come through here, so a value lands in a slot the same way whichever key found it.
+pub(crate) fn fill(template: &str, args: &[&str]) -> String {
+    let mut out = String::with_capacity(template.len() + 16);
+    let mut rest = template;
     for a in args {
         match rest.split_once("{}") {
             Some((before, after)) => {

@@ -1638,7 +1638,7 @@ pub fn pane(
     if o.mini && (clicked || head_resp.clicked()) {
         actions.push(Action::Tool("session_focus", json!({"session_id": s.id})));
         actions.push(Action::Tool("layout_set", json!({"group": scope.key(), "mode": "focus"})));
-        actions.push(Action::Toast(format!("Focused {}. Overview is one click away in the group bar.", s.name)));
+        actions.push(Action::Toast(format!("Focused {}. Overview is one click away in the group bar.", s.name).into()));
     } else if (clicked || head_resp.clicked()) && !o.active && !o.torn {
         actions.push(Action::Tool("session_focus", json!({"session_id": s.id})));
     }
@@ -2285,7 +2285,7 @@ mod tests {
 fn paste_actions(session: &SessionId, req: PasteRequest) -> Vec<Action> {
     let mut out = Vec::new();
     if req.truncated {
-        out.push(Action::Toast(format!("The clipboard held more than {} MiB; only the first {} MiB is pasted.", PASTE_MAX_BYTES >> 20, PASTE_MAX_BYTES >> 20)));
+        out.push(Action::Toast(format!("The clipboard held more than {} MiB; only the first {} MiB is pasted.", PASTE_MAX_BYTES >> 20, PASTE_MAX_BYTES >> 20).into()));
     }
     let paste = Action::PasteText { session: session.clone(), text: req.text.clone() };
     if !req.confirm {
