@@ -227,6 +227,10 @@ jobs:
           # A sample's font files (a theme add-on's fonts/ folder) ride along with their licences.
           New-Item -ItemType Directory -Force "publish/samples/addons/theme-fun/fonts" | Out-Null
           Copy-Item "samples/addons/theme-fun/fonts/*" "publish/samples/addons/theme-fun/fonts/"
+          # The CodeBuddy sample's optional completion hook (docs/addons.md, "A completion signal
+          # from CodeBuddy hooks"). Ships disabled: CSM never registers it in CodeBuddy's settings.
+          New-Item -ItemType Directory -Force "publish/samples/addons/codebuddy-cli/hooks" | Out-Null
+          Copy-Item "samples/addons/codebuddy-cli/hooks/*" "publish/samples/addons/codebuddy-cli/hooks/"
           # The bundled ConPTY must be Microsoft's, unmodified (it is never re-signed by us).
           foreach ($f in 'conpty.dll', 'OpenConsole.exe') {
             $sig = Get-AuthenticodeSignature "publish/$f"
@@ -264,6 +268,7 @@ jobs:
           $staged = $ours + @('conpty.dll', 'OpenConsole.exe', 'codeshell.aumid', 'THIRD-PARTY-LICENSES.html')
           foreach ($s in $samples) { $staged += "samples\addons\$s\addon.toml" }
           foreach ($f in 'W95FA.otf', 'OFL-W95FA.txt', 'VarelaRound-Regular.ttf', 'OFL-VarelaRound.txt') { $staged += "samples\addons\theme-fun\fonts\$f" }
+          foreach ($f in 'csm-status.cjs') { $staged += "samples\addons\codebuddy-cli\hooks\$f" }
           foreach ($f in $staged) {
             if ($wxs -notmatch [regex]::Escape("`$(var.PublishDir)\$f")) { throw "installer/CodeShellManager2.wxs does not install $f" }
           }

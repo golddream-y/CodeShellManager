@@ -219,7 +219,9 @@
                person's own add-ons folder; they stay disabled until enabled there. -->
           <Directory Id="SamplesFolder" Name="samples">
             <Directory Id="SamplesAddonsFolder" Name="addons">
-              <Directory Id="SampleCodeBuddyCli" Name="codebuddy-cli" />
+              <Directory Id="SampleCodeBuddyCli" Name="codebuddy-cli">
+                <Directory Id="SampleCodeBuddyCliHooks" Name="hooks" />
+              </Directory>
               <Directory Id="SampleCodexCli" Name="codex-cli" />
               <Directory Id="SampleCopilotCli" Name="copilot-cli" />
               <Directory Id="SampleGeminiCli" Name="gemini-cli" />
@@ -354,6 +356,9 @@
 
       <Component Directory="SampleCodeBuddyCli" Guid="*">
         <File Source="$(var.PublishDir)\samples\addons\codebuddy-cli\addon.toml" KeyPath="yes" />
+      </Component>
+      <Component Directory="SampleCodeBuddyCliHooks" Guid="*">
+        <File Source="$(var.PublishDir)\samples\addons\codebuddy-cli\hooks\csm-status.cjs" KeyPath="yes" />
       </Component>
       <Component Directory="SampleCodexCli" Guid="*">
         <File Source="$(var.PublishDir)\samples\addons\codex-cli\addon.toml" KeyPath="yes" />

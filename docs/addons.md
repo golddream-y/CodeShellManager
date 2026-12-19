@@ -1185,6 +1185,42 @@ text on screen (so its working rule is the least certain) and its idle rule depe
 `? for shortcuts` footer hint. `crates/csm-core/tests/sample_packs.rs` parses every sample pack; run
 it after editing a manifest.
 
+### A completion signal from CodeBuddy hooks
+
+The `codebuddy-cli` sample also carries `hooks/csm-status.cjs`, a CodeBuddy **hook** that reports the
+end of a turn (and a permission prompt) to CSM as an OSC 7501 report, so the session goes **Done**
+from a definitive signal instead of the screen. It is **opt-in**: CSM does not write CodeBuddy's
+configuration. Add this to `~/.codebuddy/settings.json` (or the project's
+`.codebuddy/settings.json`), pointing the command at the copy Install samples put in your add-ons
+folder:
+
+```json
+{
+  "hooks": {
+    "Stop": [
+      { "hooks": [ { "type": "command", "command": "node \"<add-ons folder>/codebuddy-cli/hooks/csm-status.cjs\"" } ] }
+    ],
+    "Notification": [
+      { "matcher": "permission_prompt", "hooks": [ { "type": "command", "command": "node \"<add-ons folder>/codebuddy-cli/hooks/csm-status.cjs\"" } ] }
+    ]
+  }
+}
+```
+
+- **What it reports:** `state=done:app=codebuddy` with the last assistant text from the hook's
+  `transcript_path`, and `state=blocked:kind=permission:app=codebuddy` with the notification's
+  `message`. CSM's OSC 7501 reader turns those into Done (unseen, cleared when you look at the
+  session) and Needs you. Hook input and events are CodeBuddy's own (its hooks reference, 2.191.3);
+  CodeBuddy gives a hook no "last reply" field, so the text comes from the transcript.
+- **How it reaches CSM:** a hook's stdout is captured by CodeBuddy, so the script writes the escape
+  sequence to the terminal device directly (`CONOUT$` on Windows, `/dev/tty` elsewhere). Verified on
+  Linux: a child of a program in a pseudo terminal reaches CSM's reader through `/dev/tty`. **Not
+  verified on Windows** (ConPTY) and not verified against a live CodeBuddy turn here.
+- **Limits:** the report carries no `id`, so it lands on the session's root record; the message is
+  clipped to the protocol's 2048 bytes; when the terminal cannot be opened the hook exits 0 silently
+  and the profile's screen rules still decide. `CSM_HOOK_ECHO=1` prints the same bytes on stdout for
+  checking the hook by hand.
+
 ## Limits
 
 - Profile resume templates (`{session_id}`) are validated but not applied.
