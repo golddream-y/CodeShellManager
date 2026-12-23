@@ -1,9 +1,9 @@
-# PR draft — feat(i18n): add an opt-in Simplified Chinese UI
+# PR draft — feat(i18n): add a Simplified Chinese UI
 
 ## Title
 
 ```
-feat(i18n): add an opt-in Simplified Chinese UI
+feat(i18n): add a Simplified Chinese UI
 ```
 
 ## Body
