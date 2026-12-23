@@ -8,7 +8,7 @@ Three things make this worth a look:
 - The UI fonts come from bytes only (the bundled Latin faces plus egui's own), and none of them covers CJK, so Chinese text in the UI draws as empty boxes today.
 - Terminal panes are a different story: they already have a system-font fallback for CJK, so terminal output is fine. The gap is only the application chrome.
 
-An unset `Language` follows the system locale: an English-locale system stays exactly as it is today, a Simplified-Chinese system starts in Chinese on the first frame, and either language can be pinned in Settings at any time, with that explicit choice winning over the locale from then on.
+An unset `Language` follows the locale the environment reports (`LC_ALL` / `LC_MESSAGES` / `LANG`): an English locale keeps the app exactly as it is today, a Simplified-Chinese locale starts in Chinese on the first frame, and either language can be pinned in Settings at any time, with that explicit choice winning over the locale from then on. Windows does not set those variables, so there it stays English until someone picks a language.
 
 ### Proposed solution
 
@@ -20,7 +20,7 @@ An unset `Language` follows the system locale: an English-locale system stays ex
 
 Three things I'd like your call on:
 
-1. Is a locale-following zh-CN, pinnable to English, in scope at all? And would you rather I wait until egui 0.38 (#225) lands, so the UI-wide changes don't collide?
+1. Is a locale-following zh-CN, pinnable to English or to `System`, in scope at all? And would you rather I wait until egui 0.38 (#225) lands, so the UI-wide changes don't collide?
 2. Should `Language` be allowed in the MCP setting allowlist (`MCP_SETTABLE_KEYS`) so an MCP client can change it, or should it stay an in-app setting only?
 3. For toasts: is converting them to key + parameters, carried over the peer protocol as an optional field (older peers keep the current pre-rendered message), an acceptable way to stay compatible?
 

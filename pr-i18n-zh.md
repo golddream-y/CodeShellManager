@@ -11,7 +11,7 @@ feat(i18n): add an opt-in Simplified Chinese UI
 ```markdown
 ## Summary
 
-Adds an optional Simplified Chinese UI: a `Language` setting, translation tables for the shell
+Adds a selectable Simplified Chinese UI: a `Language` setting, translation tables for the shell
 (sidebar, Board, New session dialog, menus, toolbar, Appearance, Settings and About), a bundled
 Noto Sans SC face used as a UI font fallback, and toast/notification text carried as data so a
 peer or remote window can draw it in its own language. Six commits, all on top of `main`
@@ -23,9 +23,9 @@ Refs #244.
 
 #244 describes the gap: UI text is hardcoded English, the UI fonts come from bytes only and none
 of them covers CJK, so Chinese text in the chrome draws as empty boxes — while terminal panes
-already render CJK through a system-font fallback. This branch offers an opt-in Chinese UI
-without changing the product for anyone who does not ask for it, and without touching any
-machine-facing contract.
+already render CJK through a system-font fallback. This branch offers a Chinese UI that follows
+the locale the environment reports and can be pinned to either language, without removing English
+and without touching any machine-facing contract.
 
 ## Implementation notes
 
@@ -56,10 +56,12 @@ The six commits, in order:
 
 What deliberately does not change:
 
-- **Existing users see no difference.** English remains the default; an unset `Language` follows
-  the system locale, so a non-Chinese system stays English and a Chinese system starts in
-  Simplified Chinese. An explicit choice — including an explicit English on a Chinese system —
-  always wins and is what gets stored.
+- **The default is the locale, not a silent switch.** An unset `Language` follows the locale the
+  environment reports (`LC_ALL` / `LC_MESSAGES` / `LANG`): an English locale draws exactly what it
+  draws today, a Simplified-Chinese locale starts in Chinese on the first frame, and either
+  language can be pinned in Settings at any time. An explicit choice — including English on a
+  Chinese locale — wins over the locale and is what gets stored. Windows sets none of those
+  variables, so there the UI stays English until someone picks a language.
 - **Machine contracts stay English.** No change to tool ids or summaries, MCP tool names and
   descriptions, `docs/tools.md` (not touched), CLI output, logs, error contracts, paths and
   commands, or user-chosen data such as session, group and theme names.
@@ -78,7 +80,9 @@ Chinese falls back to English) and the text that stays English on purpose.
 - Manually, on Windows: switch to 简体中文, restart and confirm the choice persists; open a
   session's `⋯` menu, the group and sort menus and a confirmation dialog; check the Settings and
   About pages; confirm session, group and theme names and all terminal output are unchanged.
-- Set `Language` to `en` on a Chinese locale and confirm the UI stays English after a restart.
+- Set `Language` to `en` on a Chinese locale and confirm the UI stays English after a restart;
+  with `System` on the same locale it starts in Chinese. On Windows without `LANG`/`LC_ALL`, an
+  unset `Language` stays English.
 - Remote/peer: open a remote window against a build from `main` and confirm toasts still show the
   English sentence, and vice versa.
 
