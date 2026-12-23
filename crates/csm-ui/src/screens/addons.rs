@@ -60,7 +60,7 @@ fn status_line(ui: &mut Ui, s: &AddonStatus) {
         let d = size::STATUS_DOT;
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(d), Sense::hover());
         ui.painter().circle_filled(rect.center(), d / 2.0, tone_color(&t, s.tone));
-        caption(ui, &format!("Status: {}", s.text));
+        caption(ui, &tf("settings.addons.status", &[&s.text]));
     });
 }
 

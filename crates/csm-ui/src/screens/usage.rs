@@ -279,7 +279,7 @@ pub fn settings(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
     }
     ui.add_space(space::LG);
     super::settings::section(ui, tr("settings.usage.cost_section"));
-    super::settings::caption(ui, tr("settings.usage.api_note"));
+    super::settings::caption(ui, tr("usage.api_note"));
     if let Some(e) = &usage.summary_error {
         super::settings::caption(ui, e);
     }

@@ -137,7 +137,7 @@ fn keyboard(ui: &mut Ui, app: &mut CsmApp, actions: &mut Vec<Action>) {
                     tr("settings.keyboard.press").to_owned()
                 } else {
                     let all: Vec<String> = e.chords().iter().map(ToString::to_string).collect();
-                    if all.is_empty() { tr("settings.keyboard.none").to_owned() } else { crate::keys::os_label(&all.join(" or ")).into_owned() }
+                    if all.is_empty() { tr("settings.keyboard.none").to_owned() } else { crate::keys::os_label(&all.join(tr("settings.keyboard.or"))).into_owned() }
                 };
                 if widgets::button(ui, ButtonKind::Secondary, None, &shown, None).clicked() {
                     app.ui.settings.keymap_capture = Some(e.id().to_owned());
